@@ -482,6 +482,48 @@ func (_u *GroupUpdate) ClearImagePrice4k() *GroupUpdate {
 	return _u
 }
 
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (_u *GroupUpdate) SetNovelaiPricePerAnlas(v float64) *GroupUpdate {
+	_u.mutation.ResetNovelaiPricePerAnlas()
+	_u.mutation.SetNovelaiPricePerAnlas(v)
+	return _u
+}
+
+// SetNillableNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableNovelaiPricePerAnlas(v *float64) *GroupUpdate {
+	if v != nil {
+		_u.SetNovelaiPricePerAnlas(*v)
+	}
+	return _u
+}
+
+// AddNovelaiPricePerAnlas adds value to the "novelai_price_per_anlas" field.
+func (_u *GroupUpdate) AddNovelaiPricePerAnlas(v float64) *GroupUpdate {
+	_u.mutation.AddNovelaiPricePerAnlas(v)
+	return _u
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (_u *GroupUpdate) SetNovelaiBaseFee(v float64) *GroupUpdate {
+	_u.mutation.ResetNovelaiBaseFee()
+	_u.mutation.SetNovelaiBaseFee(v)
+	return _u
+}
+
+// SetNillableNovelaiBaseFee sets the "novelai_base_fee" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableNovelaiBaseFee(v *float64) *GroupUpdate {
+	if v != nil {
+		_u.SetNovelaiBaseFee(*v)
+	}
+	return _u
+}
+
+// AddNovelaiBaseFee adds value to the "novelai_base_fee" field.
+func (_u *GroupUpdate) AddNovelaiBaseFee(v float64) *GroupUpdate {
+	_u.mutation.AddNovelaiBaseFee(v)
+	return _u
+}
+
 // SetBatchImageDiscountMultiplier sets the "batch_image_discount_multiplier" field.
 func (_u *GroupUpdate) SetBatchImageDiscountMultiplier(v float64) *GroupUpdate {
 	_u.mutation.ResetBatchImageDiscountMultiplier()
@@ -1402,6 +1444,18 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.ImagePrice4kCleared() {
 		_spec.ClearField(group.FieldImagePrice4k, field.TypeFloat64)
 	}
+	if value, ok := _u.mutation.NovelaiPricePerAnlas(); ok {
+		_spec.SetField(group.FieldNovelaiPricePerAnlas, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedNovelaiPricePerAnlas(); ok {
+		_spec.AddField(group.FieldNovelaiPricePerAnlas, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.NovelaiBaseFee(); ok {
+		_spec.SetField(group.FieldNovelaiBaseFee, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedNovelaiBaseFee(); ok {
+		_spec.AddField(group.FieldNovelaiBaseFee, field.TypeFloat64, value)
+	}
 	if value, ok := _u.mutation.BatchImageDiscountMultiplier(); ok {
 		_spec.SetField(group.FieldBatchImageDiscountMultiplier, field.TypeFloat64, value)
 	}
@@ -2301,6 +2355,48 @@ func (_u *GroupUpdateOne) AddImagePrice4k(v float64) *GroupUpdateOne {
 // ClearImagePrice4k clears the value of the "image_price_4k" field.
 func (_u *GroupUpdateOne) ClearImagePrice4k() *GroupUpdateOne {
 	_u.mutation.ClearImagePrice4k()
+	return _u
+}
+
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (_u *GroupUpdateOne) SetNovelaiPricePerAnlas(v float64) *GroupUpdateOne {
+	_u.mutation.ResetNovelaiPricePerAnlas()
+	_u.mutation.SetNovelaiPricePerAnlas(v)
+	return _u
+}
+
+// SetNillableNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableNovelaiPricePerAnlas(v *float64) *GroupUpdateOne {
+	if v != nil {
+		_u.SetNovelaiPricePerAnlas(*v)
+	}
+	return _u
+}
+
+// AddNovelaiPricePerAnlas adds value to the "novelai_price_per_anlas" field.
+func (_u *GroupUpdateOne) AddNovelaiPricePerAnlas(v float64) *GroupUpdateOne {
+	_u.mutation.AddNovelaiPricePerAnlas(v)
+	return _u
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (_u *GroupUpdateOne) SetNovelaiBaseFee(v float64) *GroupUpdateOne {
+	_u.mutation.ResetNovelaiBaseFee()
+	_u.mutation.SetNovelaiBaseFee(v)
+	return _u
+}
+
+// SetNillableNovelaiBaseFee sets the "novelai_base_fee" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableNovelaiBaseFee(v *float64) *GroupUpdateOne {
+	if v != nil {
+		_u.SetNovelaiBaseFee(*v)
+	}
+	return _u
+}
+
+// AddNovelaiBaseFee adds value to the "novelai_base_fee" field.
+func (_u *GroupUpdateOne) AddNovelaiBaseFee(v float64) *GroupUpdateOne {
+	_u.mutation.AddNovelaiBaseFee(v)
 	return _u
 }
 
@@ -3253,6 +3349,18 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.ImagePrice4kCleared() {
 		_spec.ClearField(group.FieldImagePrice4k, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.NovelaiPricePerAnlas(); ok {
+		_spec.SetField(group.FieldNovelaiPricePerAnlas, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedNovelaiPricePerAnlas(); ok {
+		_spec.AddField(group.FieldNovelaiPricePerAnlas, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.NovelaiBaseFee(); ok {
+		_spec.SetField(group.FieldNovelaiBaseFee, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedNovelaiBaseFee(); ok {
+		_spec.AddField(group.FieldNovelaiBaseFee, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.BatchImageDiscountMultiplier(); ok {
 		_spec.SetField(group.FieldBatchImageDiscountMultiplier, field.TypeFloat64, value)

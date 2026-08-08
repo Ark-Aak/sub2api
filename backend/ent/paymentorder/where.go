@@ -90,6 +90,11 @@ func FeeRate(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldFeeRate, v))
 }
 
+// FeeMode applies equality check predicate on the "fee_mode" field. It's identical to FeeModeEQ.
+func FeeMode(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldFeeMode, v))
+}
+
 // RechargeCode applies equality check predicate on the "recharge_code" field. It's identical to RechargeCodeEQ.
 func RechargeCode(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldRechargeCode, v))
@@ -588,6 +593,71 @@ func FeeRateLT(v float64) predicate.PaymentOrder {
 // FeeRateLTE applies the LTE predicate on the "fee_rate" field.
 func FeeRateLTE(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldLTE(FieldFeeRate, v))
+}
+
+// FeeModeEQ applies the EQ predicate on the "fee_mode" field.
+func FeeModeEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldFeeMode, v))
+}
+
+// FeeModeNEQ applies the NEQ predicate on the "fee_mode" field.
+func FeeModeNEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldFeeMode, v))
+}
+
+// FeeModeIn applies the In predicate on the "fee_mode" field.
+func FeeModeIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldFeeMode, vs...))
+}
+
+// FeeModeNotIn applies the NotIn predicate on the "fee_mode" field.
+func FeeModeNotIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldFeeMode, vs...))
+}
+
+// FeeModeGT applies the GT predicate on the "fee_mode" field.
+func FeeModeGT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldFeeMode, v))
+}
+
+// FeeModeGTE applies the GTE predicate on the "fee_mode" field.
+func FeeModeGTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldFeeMode, v))
+}
+
+// FeeModeLT applies the LT predicate on the "fee_mode" field.
+func FeeModeLT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldFeeMode, v))
+}
+
+// FeeModeLTE applies the LTE predicate on the "fee_mode" field.
+func FeeModeLTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldFeeMode, v))
+}
+
+// FeeModeContains applies the Contains predicate on the "fee_mode" field.
+func FeeModeContains(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContains(FieldFeeMode, v))
+}
+
+// FeeModeHasPrefix applies the HasPrefix predicate on the "fee_mode" field.
+func FeeModeHasPrefix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasPrefix(FieldFeeMode, v))
+}
+
+// FeeModeHasSuffix applies the HasSuffix predicate on the "fee_mode" field.
+func FeeModeHasSuffix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasSuffix(FieldFeeMode, v))
+}
+
+// FeeModeEqualFold applies the EqualFold predicate on the "fee_mode" field.
+func FeeModeEqualFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEqualFold(FieldFeeMode, v))
+}
+
+// FeeModeContainsFold applies the ContainsFold predicate on the "fee_mode" field.
+func FeeModeContainsFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContainsFold(FieldFeeMode, v))
 }
 
 // RechargeCodeEQ applies the EQ predicate on the "recharge_code" field.

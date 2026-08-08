@@ -8,8 +8,9 @@ import type {
   DashboardStats,
   PaymentOrder,
   PaymentChannel,
-  SubscriptionPlan,
-  ProviderInstance
+  ProviderInstance,
+  BalancePackagePlan,
+  UserBalancePackage
 } from '@/types/payment'
 import type { BasePaginationResponse } from '@/types'
 
@@ -24,8 +25,9 @@ export interface AdminPaymentConfig {
   enabled_payment_types: string[]
   balance_disabled: boolean
   balance_recharge_multiplier: number
-  subscription_usd_to_cny_rate: number
+  balance_package_usd_to_cny_rate: number
   recharge_fee_rate: number
+  recharge_fee_mode: 'multiplier' | 'divisor'
   load_balance_strategy: string
   product_name_prefix: string
   product_name_suffix: string
@@ -44,8 +46,9 @@ export interface UpdatePaymentConfigRequest {
   enabled_payment_types?: string[]
   balance_disabled?: boolean
   balance_recharge_multiplier?: number
-  subscription_usd_to_cny_rate?: number
+  balance_package_usd_to_cny_rate?: number
   recharge_fee_rate?: number
+  recharge_fee_mode?: 'multiplier' | 'divisor'
   load_balance_strategy?: string
   product_name_prefix?: string
   product_name_suffix?: string
@@ -58,6 +61,7 @@ export interface RefundResult {
   warning?: string
   require_force?: boolean
   balance_deducted?: number
+  package_balance_deducted?: number
   subscription_days_deducted?: number
 }
 
@@ -147,26 +151,69 @@ export const adminPaymentAPI = {
     return apiClient.delete(`/admin/payment/channels/${id}`)
   },
 
-  // ==================== Subscription Plans ====================
+  // ==================== Balance Package Plans ====================
 
-  /** Get all subscription plans */
-  getPlans() {
-    return apiClient.get<SubscriptionPlan[]>('/admin/payment/plans')
+  getBalancePackagePlans() {
+    return apiClient.get<BalancePackagePlan[]>('/admin/payment/balance-package-plans')
   },
 
-  /** Create a subscription plan */
-  createPlan(data: Record<string, unknown>) {
-    return apiClient.post<SubscriptionPlan>('/admin/payment/plans', data)
+  createBalancePackagePlan(data: Record<string, unknown>) {
+    return apiClient.post<BalancePackagePlan>('/admin/payment/balance-package-plans', data)
   },
 
-  /** Update a subscription plan */
-  updatePlan(id: number, data: Record<string, unknown>) {
-    return apiClient.put<SubscriptionPlan>(`/admin/payment/plans/${id}`, data)
+  updateBalancePackagePlan(id: number, data: Record<string, unknown>) {
+    return apiClient.put<BalancePackagePlan>(`/admin/payment/balance-package-plans/${id}`, data)
   },
 
-  /** Delete a subscription plan */
-  deletePlan(id: number) {
-    return apiClient.delete(`/admin/payment/plans/${id}`)
+  deleteBalancePackagePlan(id: number) {
+    return apiClient.delete(`/admin/payment/balance-package-plans/${id}`)
+  },
+
+  getBalancePackages(params?: {
+    page?: number
+    page_size?: number
+    keyword?: string
+    status?: UserBalancePackage['status'] | ''
+    plan_id?: number
+  }) {
+    return apiClient.get<BasePaginationResponse<UserBalancePackage>>('/admin/payment/balance-packages', { params })
+  },
+
+  getUserBalancePackages(userId: number) {
+    return apiClient.get<UserBalancePackage[]>('/admin/payment/user-balance-packages', {
+      params: { user_id: userId }
+    })
+  },
+
+  grantUserBalancePackage(data: {
+    user_id: number
+    plan_id: number
+    starts_at?: string
+    expires_at?: string
+    reason: string
+  }) {
+    return apiClient.post<UserBalancePackage>('/admin/payment/user-balance-packages', data)
+  },
+
+  resetUserBalancePackageUsage(id: number, data: {
+    daily: boolean
+    weekly: boolean
+    monthly: boolean
+    reason: string
+  }) {
+    return apiClient.post<UserBalancePackage>(`/admin/payment/user-balance-packages/${id}/reset-usage`, data)
+  },
+
+  updateUserBalancePackageExpiry(id: number, data: { expires_at: string; reason: string }) {
+    return apiClient.post<UserBalancePackage>(`/admin/payment/user-balance-packages/${id}/update-expiry`, data)
+  },
+
+  voidUserBalancePackage(id: number, reason: string) {
+    return apiClient.post<UserBalancePackage>(`/admin/payment/user-balance-packages/${id}/void`, { reason })
+  },
+
+  restoreUserBalancePackage(id: number, reason: string) {
+    return apiClient.post<UserBalancePackage>(`/admin/payment/user-balance-packages/${id}/restore`, { reason })
   },
 
   // ==================== Provider Instances ====================

@@ -1,8 +1,23 @@
 package service
 
 import (
+	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestOpenAIImageOutputCounter_DecodesBase64OutputDimensions(t *testing.T) {
+	encoded := encodeOpenAIImageTestPNG(t, 1536, 1024)
+	body := []byte(fmt.Sprintf(`{"data":[{"b64_json":%q}]}`, encoded))
+
+	require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+	require.Equal(t, []string{"1536x1024"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+
+	counter := newOpenAIImageOutputCounter()
+	counter.AddSSEData([]byte(fmt.Sprintf(`{"type":"image_generation.completed","b64_json":%q}`, encoded)))
+	require.Equal(t, []string{"1536x1024"}, counter.Sizes())
+}
 
 func TestOpenAIImageOutputCounter_TextOnlyMessage(t *testing.T) {
 	// Simulate a text-only response from /v1/responses

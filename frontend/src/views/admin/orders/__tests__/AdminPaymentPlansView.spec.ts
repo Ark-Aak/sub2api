@@ -4,24 +4,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AdminPaymentPlansView from '../AdminPaymentPlansView.vue'
 
-const { getPlans, getConfig, getGroups } = vi.hoisted(() => ({
-  getPlans: vi.fn(),
+const { getBalancePackagePlans, getConfig } = vi.hoisted(() => ({
+  getBalancePackagePlans: vi.fn(),
   getConfig: vi.fn(),
-  getGroups: vi.fn(),
 }))
 
 vi.mock('@/api/admin/payment', () => ({
   adminPaymentAPI: {
-    getPlans,
+    getBalancePackagePlans,
     getConfig,
   },
-}))
-
-vi.mock('@/api/admin', () => ({
   default: {
-    groups: {
-      getAll: getGroups,
-    },
+    getBalancePackagePlans,
+    getConfig,
   },
 }))
 
@@ -48,14 +43,12 @@ const DataTableStub = {
 
 describe('AdminPaymentPlansView', () => {
   beforeEach(() => {
-    getGroups.mockResolvedValue([])
     getConfig.mockResolvedValue({ data: {} })
-    getPlans.mockResolvedValue({
+    getBalancePackagePlans.mockResolvedValue({
       data: [
         {
           id: 1,
           name: 'CNY plan',
-          group_id: 1,
           price: 499,
           original_price: 599,
           currency: 'CNY',
@@ -63,12 +56,12 @@ describe('AdminPaymentPlansView', () => {
           validity_unit: 'day',
           sort_order: 0,
           for_sale: true,
-          features: [],
+          features: '',
+          balance_amount: 700,
         },
         {
           id: 2,
-          name: 'Legacy plan',
-          group_id: 1,
+          name: 'USD package',
           price: 10,
           original_price: 0,
           currency: '',
@@ -76,13 +69,14 @@ describe('AdminPaymentPlansView', () => {
           validity_unit: 'day',
           sort_order: 0,
           for_sale: true,
-          features: [],
+          features: '',
+          balance_amount: 12,
         },
       ],
     })
   })
 
-  it('uses the configured currency symbol and keeps legacy prices in USD', async () => {
+  it('uses each balance package currency and defaults empty currency to USD', async () => {
     const wrapper = mount(AdminPaymentPlansView, {
       global: {
         plugins: [createPinia()],

@@ -6,12 +6,14 @@
 import { apiClient } from './client'
 import type {
   PaymentConfig,
-  SubscriptionPlan,
   MethodLimitsResponse,
   CheckoutInfoResponse,
   CreateOrderRequest,
   CreateOrderResult,
-  PaymentOrder
+  PaymentOrder,
+  BalancePackagePlan,
+  UserBalancePackage,
+  BalancePackageSummary
 } from '@/types/payment'
 import type { BasePaginationResponse } from '@/types'
 
@@ -29,9 +31,19 @@ export const paymentAPI = {
     return apiClient.get<PaymentConfig>('/payment/config')
   },
 
-  /** Get available subscription plans */
-  getPlans() {
-    return apiClient.get<SubscriptionPlan[]>('/payment/plans')
+  /** Get balance packages currently available for purchase. */
+  getBalancePackagePlans() {
+    return apiClient.get<BalancePackagePlan[]>('/payment/balance-package-plans')
+  },
+
+  /** Get the current user's purchased balance packages. */
+  getMyBalancePackages() {
+    return apiClient.get<UserBalancePackage[]>('/payment/balance-packages')
+  },
+
+  /** Get package, permanent and combined spendable balance. */
+  getBalancePackageSummary() {
+    return apiClient.get<BalancePackageSummary>('/payment/balance-packages/summary')
   },
 
   /** Get all checkout page data in a single call */

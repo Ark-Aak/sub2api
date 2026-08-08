@@ -21883,6 +21883,10 @@ type GroupMutation struct {
 	addimage_price_2k                       *float64
 	image_price_4k                          *float64
 	addimage_price_4k                       *float64
+	novelai_price_per_anlas                 *float64
+	addnovelai_price_per_anlas              *float64
+	novelai_base_fee                        *float64
+	addnovelai_base_fee                     *float64
 	batch_image_discount_multiplier         *float64
 	addbatch_image_discount_multiplier      *float64
 	batch_image_hold_multiplier             *float64
@@ -23301,6 +23305,118 @@ func (m *GroupMutation) ResetImagePrice4k() {
 	m.image_price_4k = nil
 	m.addimage_price_4k = nil
 	delete(m.clearedFields, group.FieldImagePrice4k)
+}
+
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (m *GroupMutation) SetNovelaiPricePerAnlas(f float64) {
+	m.novelai_price_per_anlas = &f
+	m.addnovelai_price_per_anlas = nil
+}
+
+// NovelaiPricePerAnlas returns the value of the "novelai_price_per_anlas" field in the mutation.
+func (m *GroupMutation) NovelaiPricePerAnlas() (r float64, exists bool) {
+	v := m.novelai_price_per_anlas
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNovelaiPricePerAnlas returns the old "novelai_price_per_anlas" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldNovelaiPricePerAnlas(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNovelaiPricePerAnlas is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNovelaiPricePerAnlas requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNovelaiPricePerAnlas: %w", err)
+	}
+	return oldValue.NovelaiPricePerAnlas, nil
+}
+
+// AddNovelaiPricePerAnlas adds f to the "novelai_price_per_anlas" field.
+func (m *GroupMutation) AddNovelaiPricePerAnlas(f float64) {
+	if m.addnovelai_price_per_anlas != nil {
+		*m.addnovelai_price_per_anlas += f
+	} else {
+		m.addnovelai_price_per_anlas = &f
+	}
+}
+
+// AddedNovelaiPricePerAnlas returns the value that was added to the "novelai_price_per_anlas" field in this mutation.
+func (m *GroupMutation) AddedNovelaiPricePerAnlas() (r float64, exists bool) {
+	v := m.addnovelai_price_per_anlas
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetNovelaiPricePerAnlas resets all changes to the "novelai_price_per_anlas" field.
+func (m *GroupMutation) ResetNovelaiPricePerAnlas() {
+	m.novelai_price_per_anlas = nil
+	m.addnovelai_price_per_anlas = nil
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (m *GroupMutation) SetNovelaiBaseFee(f float64) {
+	m.novelai_base_fee = &f
+	m.addnovelai_base_fee = nil
+}
+
+// NovelaiBaseFee returns the value of the "novelai_base_fee" field in the mutation.
+func (m *GroupMutation) NovelaiBaseFee() (r float64, exists bool) {
+	v := m.novelai_base_fee
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNovelaiBaseFee returns the old "novelai_base_fee" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldNovelaiBaseFee(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNovelaiBaseFee is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNovelaiBaseFee requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNovelaiBaseFee: %w", err)
+	}
+	return oldValue.NovelaiBaseFee, nil
+}
+
+// AddNovelaiBaseFee adds f to the "novelai_base_fee" field.
+func (m *GroupMutation) AddNovelaiBaseFee(f float64) {
+	if m.addnovelai_base_fee != nil {
+		*m.addnovelai_base_fee += f
+	} else {
+		m.addnovelai_base_fee = &f
+	}
+}
+
+// AddedNovelaiBaseFee returns the value that was added to the "novelai_base_fee" field in this mutation.
+func (m *GroupMutation) AddedNovelaiBaseFee() (r float64, exists bool) {
+	v := m.addnovelai_base_fee
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetNovelaiBaseFee resets all changes to the "novelai_base_fee" field.
+func (m *GroupMutation) ResetNovelaiBaseFee() {
+	m.novelai_base_fee = nil
+	m.addnovelai_base_fee = nil
 }
 
 // SetBatchImageDiscountMultiplier sets the "batch_image_discount_multiplier" field.
@@ -24944,7 +25060,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 52)
+	fields := make([]string, 0, 54)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -25022,6 +25138,12 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.image_price_4k != nil {
 		fields = append(fields, group.FieldImagePrice4k)
+	}
+	if m.novelai_price_per_anlas != nil {
+		fields = append(fields, group.FieldNovelaiPricePerAnlas)
+	}
+	if m.novelai_base_fee != nil {
+		fields = append(fields, group.FieldNovelaiBaseFee)
 	}
 	if m.batch_image_discount_multiplier != nil {
 		fields = append(fields, group.FieldBatchImageDiscountMultiplier)
@@ -25161,6 +25283,10 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ImagePrice2k()
 	case group.FieldImagePrice4k:
 		return m.ImagePrice4k()
+	case group.FieldNovelaiPricePerAnlas:
+		return m.NovelaiPricePerAnlas()
+	case group.FieldNovelaiBaseFee:
+		return m.NovelaiBaseFee()
 	case group.FieldBatchImageDiscountMultiplier:
 		return m.BatchImageDiscountMultiplier()
 	case group.FieldBatchImageHoldMultiplier:
@@ -25274,6 +25400,10 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldImagePrice2k(ctx)
 	case group.FieldImagePrice4k:
 		return m.OldImagePrice4k(ctx)
+	case group.FieldNovelaiPricePerAnlas:
+		return m.OldNovelaiPricePerAnlas(ctx)
+	case group.FieldNovelaiBaseFee:
+		return m.OldNovelaiBaseFee(ctx)
 	case group.FieldBatchImageDiscountMultiplier:
 		return m.OldBatchImageDiscountMultiplier(ctx)
 	case group.FieldBatchImageHoldMultiplier:
@@ -25517,6 +25647,20 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetImagePrice4k(v)
 		return nil
+	case group.FieldNovelaiPricePerAnlas:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNovelaiPricePerAnlas(v)
+		return nil
+	case group.FieldNovelaiBaseFee:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNovelaiBaseFee(v)
+		return nil
 	case group.FieldBatchImageDiscountMultiplier:
 		v, ok := value.(float64)
 		if !ok {
@@ -25737,6 +25881,12 @@ func (m *GroupMutation) AddedFields() []string {
 	if m.addimage_price_4k != nil {
 		fields = append(fields, group.FieldImagePrice4k)
 	}
+	if m.addnovelai_price_per_anlas != nil {
+		fields = append(fields, group.FieldNovelaiPricePerAnlas)
+	}
+	if m.addnovelai_base_fee != nil {
+		fields = append(fields, group.FieldNovelaiBaseFee)
+	}
 	if m.addbatch_image_discount_multiplier != nil {
 		fields = append(fields, group.FieldBatchImageDiscountMultiplier)
 	}
@@ -25798,6 +25948,10 @@ func (m *GroupMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedImagePrice2k()
 	case group.FieldImagePrice4k:
 		return m.AddedImagePrice4k()
+	case group.FieldNovelaiPricePerAnlas:
+		return m.AddedNovelaiPricePerAnlas()
+	case group.FieldNovelaiBaseFee:
+		return m.AddedNovelaiBaseFee()
 	case group.FieldBatchImageDiscountMultiplier:
 		return m.AddedBatchImageDiscountMultiplier()
 	case group.FieldBatchImageHoldMultiplier:
@@ -25898,6 +26052,20 @@ func (m *GroupMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddImagePrice4k(v)
+		return nil
+	case group.FieldNovelaiPricePerAnlas:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddNovelaiPricePerAnlas(v)
+		return nil
+	case group.FieldNovelaiBaseFee:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddNovelaiBaseFee(v)
 		return nil
 	case group.FieldBatchImageDiscountMultiplier:
 		v, ok := value.(float64)
@@ -26179,6 +26347,12 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldImagePrice4k:
 		m.ResetImagePrice4k()
+		return nil
+	case group.FieldNovelaiPricePerAnlas:
+		m.ResetNovelaiPricePerAnlas()
+		return nil
+	case group.FieldNovelaiBaseFee:
+		m.ResetNovelaiBaseFee()
 		return nil
 	case group.FieldBatchImageDiscountMultiplier:
 		m.ResetBatchImageDiscountMultiplier()
@@ -28790,6 +28964,7 @@ type PaymentOrderMutation struct {
 	addpay_amount            *float64
 	fee_rate                 *float64
 	addfee_rate              *float64
+	fee_mode                 *string
 	recharge_code            *string
 	out_trade_no             *string
 	payment_type             *string
@@ -29255,6 +29430,42 @@ func (m *PaymentOrderMutation) AddedFeeRate() (r float64, exists bool) {
 func (m *PaymentOrderMutation) ResetFeeRate() {
 	m.fee_rate = nil
 	m.addfee_rate = nil
+}
+
+// SetFeeMode sets the "fee_mode" field.
+func (m *PaymentOrderMutation) SetFeeMode(s string) {
+	m.fee_mode = &s
+}
+
+// FeeMode returns the value of the "fee_mode" field in the mutation.
+func (m *PaymentOrderMutation) FeeMode() (r string, exists bool) {
+	v := m.fee_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFeeMode returns the old "fee_mode" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldFeeMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFeeMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFeeMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFeeMode: %w", err)
+	}
+	return oldValue.FeeMode, nil
+}
+
+// ResetFeeMode resets all changes to the "fee_mode" field.
+func (m *PaymentOrderMutation) ResetFeeMode() {
+	m.fee_mode = nil
 }
 
 // SetRechargeCode sets the "recharge_code" field.
@@ -30800,7 +31011,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 39)
+	fields := make([]string, 0, 40)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -30821,6 +31032,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.fee_rate != nil {
 		fields = append(fields, paymentorder.FieldFeeRate)
+	}
+	if m.fee_mode != nil {
+		fields = append(fields, paymentorder.FieldFeeMode)
 	}
 	if m.recharge_code != nil {
 		fields = append(fields, paymentorder.FieldRechargeCode)
@@ -30940,6 +31154,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.PayAmount()
 	case paymentorder.FieldFeeRate:
 		return m.FeeRate()
+	case paymentorder.FieldFeeMode:
+		return m.FeeMode()
 	case paymentorder.FieldRechargeCode:
 		return m.RechargeCode()
 	case paymentorder.FieldOutTradeNo:
@@ -31027,6 +31243,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldPayAmount(ctx)
 	case paymentorder.FieldFeeRate:
 		return m.OldFeeRate(ctx)
+	case paymentorder.FieldFeeMode:
+		return m.OldFeeMode(ctx)
 	case paymentorder.FieldRechargeCode:
 		return m.OldRechargeCode(ctx)
 	case paymentorder.FieldOutTradeNo:
@@ -31148,6 +31366,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetFeeRate(v)
+		return nil
+	case paymentorder.FieldFeeMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFeeMode(v)
 		return nil
 	case paymentorder.FieldRechargeCode:
 		v, ok := value.(string)
@@ -31652,6 +31877,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldFeeRate:
 		m.ResetFeeRate()
+		return nil
+	case paymentorder.FieldFeeMode:
+		m.ResetFeeMode()
 		return nil
 	case paymentorder.FieldRechargeCode:
 		m.ResetRechargeCode()

@@ -55,6 +55,11 @@ func TestImageTaskServiceLifecycleAndOwnership(t *testing.T) {
 
 	_, err = svc.Get(context.Background(), ImageTaskOwner{UserID: 7, APIKeyID: 10}, created.ID)
 	require.ErrorIs(t, err, ErrImageTaskNotFound)
+	_, err = svc.GetForUser(context.Background(), 8, created.ID)
+	require.ErrorIs(t, err, ErrImageTaskNotFound)
+	panelTask, err := svc.GetForUser(context.Background(), 7, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, created.ID, panelTask.ID)
 
 	result := json.RawMessage(`{"created":123,"data":[{"url":"https://example.test/image.png"}]}`)
 	require.NoError(t, svc.Complete(context.Background(), created.ID, http.StatusOK, result))

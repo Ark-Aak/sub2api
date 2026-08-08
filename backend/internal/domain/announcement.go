@@ -178,13 +178,7 @@ func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, er
 func (c AnnouncementCondition) validate() error {
 	switch c.Type {
 	case AnnouncementConditionTypeSubscription:
-		if c.Operator != AnnouncementOperatorIn {
-			return ErrAnnouncementInvalidTarget
-		}
-		if len(c.GroupIDs) == 0 {
-			return ErrAnnouncementInvalidTarget
-		}
-		return nil
+		return ErrAnnouncementInvalidTarget
 
 	case AnnouncementConditionTypeBalance:
 		switch c.Operator {

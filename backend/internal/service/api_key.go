@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -12,6 +13,18 @@ const (
 	StatusAPIKeyDisabled       = "disabled"
 	StatusAPIKeyQuotaExhausted = "quota_exhausted"
 	StatusAPIKeyExpired        = "expired"
+)
+
+func NormalizeAPIKeyPurpose(purpose string) string {
+	if strings.EqualFold(strings.TrimSpace(purpose), APIKeyPurposeOnlineImage) {
+		return APIKeyPurposeOnlineImage
+	}
+	return APIKeyPurposeUser
+}
+
+const (
+	APIKeyPurposeUser        = "user"
+	APIKeyPurposeOnlineImage = "online_image"
 )
 
 // Rate limit window durations
@@ -32,6 +45,7 @@ type APIKey struct {
 	UserID      int64
 	Key         string
 	Name        string
+	Purpose     string
 	GroupID     *int64
 	Status      string
 	IPWhitelist []string
@@ -62,6 +76,10 @@ type APIKey struct {
 	Window5hStart *time.Time // Start of current 5h window
 	Window1dStart *time.Time // Start of current 1d window
 	Window7dStart *time.Time // Start of current 7d window
+}
+
+func (k *APIKey) IsManaged() bool {
+	return k != nil && k.Purpose != "" && k.Purpose != APIKeyPurposeUser
 }
 
 func (k *APIKey) IsActive() bool {
@@ -142,4 +160,6 @@ type APIKeyListFilters struct {
 	Search  string
 	Status  string
 	GroupID *int64 // nil=不筛选, 0=无分组, >0=指定分组
+	// IncludeManaged is server-only. Public list handlers never set it.
+	IncludeManaged bool
 }

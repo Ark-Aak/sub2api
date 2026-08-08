@@ -30,9 +30,9 @@ func newSessionIDUsageLog(sessionID *string) *service.UsageLog {
 
 // TestPrepareUsageLogInsert_SessionIDArgWiring pins the session_id column to the
 // arg slice / arg-type table so the five INSERT column lists stay in sync. session_id
-// is the penultimate arg (created_at is always last).
+// is followed by usage_source and created_at.
 func TestPrepareUsageLogInsert_SessionIDArgWiring(t *testing.T) {
-	require.Len(t, usageLogInsertArgTypes, 57, "arg-type table must include session_id")
+	require.Len(t, usageLogInsertArgTypes, 58, "arg-type table must include session_id and usage_source")
 
 	sessionID := "sess-persisted-123"
 	prepared := prepareUsageLogInsert(newSessionIDUsageLog(&sessionID))
@@ -40,14 +40,14 @@ func TestPrepareUsageLogInsert_SessionIDArgWiring(t *testing.T) {
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes),
 		"prepared args must match the arg-type table length")
 
-	// created_at is last; session_id is the arg immediately before it.
-	sessionArg := prepared.args[len(prepared.args)-2]
+	// created_at is last and usage_source precedes it.
+	sessionArg := prepared.args[len(prepared.args)-3]
 	ns, ok := sessionArg.(sql.NullString)
 	require.True(t, ok, "session_id arg should be a sql.NullString, got %T", sessionArg)
 	require.True(t, ns.Valid)
 	require.Equal(t, sessionID, ns.String)
 
-	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-2],
+	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-3],
 		"session_id arg type must be text")
 }
 
@@ -55,15 +55,32 @@ func TestPrepareUsageLogInsert_SessionIDArgWiring(t *testing.T) {
 // persisted as SQL NULL rather than an empty string.
 func TestPrepareUsageLogInsert_SessionIDNullWhenAbsent(t *testing.T) {
 	prepared := prepareUsageLogInsert(newSessionIDUsageLog(nil))
-	sessionArg := prepared.args[len(prepared.args)-2]
+	sessionArg := prepared.args[len(prepared.args)-3]
 	ns, ok := sessionArg.(sql.NullString)
 	require.True(t, ok, "session_id arg should be a sql.NullString, got %T", sessionArg)
 	require.False(t, ns.Valid, "absent session id must be NULL, not empty string")
 
 	empty := ""
 	preparedEmpty := prepareUsageLogInsert(newSessionIDUsageLog(&empty))
-	nsEmpty := preparedEmpty.args[len(preparedEmpty.args)-2].(sql.NullString)
+	nsEmpty := preparedEmpty.args[len(preparedEmpty.args)-3].(sql.NullString)
 	require.False(t, nsEmpty.Valid, "empty session id must also be NULL")
+}
+
+func TestPrepareUsageLogInsert_UsageSourceIsServerControlledAndNormalized(t *testing.T) {
+	online := newSessionIDUsageLog(nil)
+	online.UsageSource = service.UsageSourceOnlineImage
+	preparedOnline := prepareUsageLogInsert(online)
+	require.Equal(t, service.UsageSourceOnlineImage, preparedOnline.args[len(preparedOnline.args)-2])
+
+	ordinary := newSessionIDUsageLog(nil)
+	ordinary.UsageSource = ""
+	preparedOrdinary := prepareUsageLogInsert(ordinary)
+	require.Equal(t, service.UsageSourceAPI, preparedOrdinary.args[len(preparedOrdinary.args)-2])
+
+	untrusted := newSessionIDUsageLog(nil)
+	untrusted.UsageSource = "在线生图"
+	preparedUntrusted := prepareUsageLogInsert(untrusted)
+	require.Equal(t, service.UsageSourceAPI, preparedUntrusted.args[len(preparedUntrusted.args)-2])
 }
 
 // TestUsageLogInsertQueries_IncludeSessionID guards that every generated INSERT path

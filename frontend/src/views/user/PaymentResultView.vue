@@ -56,8 +56,8 @@
               <span class="font-bold text-primary-600 dark:text-primary-400">{{ formatGatewayAmount(order.pay_amount) }}</span>
             </div>
             <div v-if="hasAmountFields(order) && order.amount !== order.pay_amount" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ order.order_type === 'balance' ? '$' + order.amount.toFixed(2) : formatGatewayAmount(order.amount) }}</span>
+              <span class="text-gray-500 dark:text-gray-400">{{ order.order_type === 'balance' ? t('payment.orders.creditedAmount') : t('payment.orders.productAmount') }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">${{ order.amount.toFixed(2) }}</span>
             </div>
             <div v-if="hasPaymentType(order)" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</span>
@@ -109,8 +109,9 @@ import {
 import { usePaymentStore } from '@/stores/payment'
 import { paymentAPI } from '@/api/payment'
 import type { PublicOrderVerifyResult } from '@/api/payment'
-import type { OrderStatus, PaymentOrder } from '@/types/payment'
-import { formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
+import type { OrderStatus, OrderType, PaymentOrder } from '@/types/payment'
+import { formatPaymentAmount, normalizePaymentCurrency, paymentCurrencyFractionDigits } from '@/components/payment/currency'
+import { calculatePaymentBaseFromTotal } from '@/utils/paymentFee'
 import { normalizePaymentMethodForDisplay, paymentMethodI18nKey } from './paymentUx'
 
 const i18n = useI18n()
@@ -124,6 +125,7 @@ type ResolvedOrder = PaymentOrder | PublicOrderVerifyResult
 const order = ref<ResolvedOrder | null>(null)
 const loading = ref(true)
 const currency = ref('CNY')
+const resolvedOrderType = ref<OrderType | ''>('')
 
 interface ReturnInfo {
   outTradeNo: string
@@ -141,12 +143,16 @@ const STATUS_REFRESH_MAX_ATTEMPTS = 15
 let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 const refreshAttempts = ref(0)
 
-/** 充值金额 = pay_amount / (1 + fee_rate/100)，fee_rate=0 时等于 pay_amount */
 const baseAmount = computed(() => {
   if (!hasAmountFields(order.value)) return 0
   const feeRate = Number(order.value.fee_rate) || 0
   if (feeRate <= 0) return order.value.pay_amount ?? 0
-  return Math.round((order.value.pay_amount / (1 + feeRate / 100)) * 100) / 100
+  return calculatePaymentBaseFromTotal(
+    order.value.pay_amount,
+    feeRate,
+    order.value.fee_mode,
+    paymentCurrencyFractionDigits(currency.value),
+  )
 })
 
 /** 手续费 = pay_amount - baseAmount */
@@ -154,7 +160,9 @@ const feeAmount = computed(() => {
   if (!hasAmountFields(order.value)) return 0
   const feeRate = Number(order.value.fee_rate) || 0
   if (feeRate <= 0) return 0
-  return Math.round((order.value.pay_amount - baseAmount.value) * 100) / 100
+  const fractionDigits = paymentCurrencyFractionDigits(currency.value)
+  const factor = 10 ** fractionDigits
+  return Math.round((order.value.pay_amount - baseAmount.value) * factor) / factor
 })
 
 const localeCode = computed(() => {
@@ -176,6 +184,8 @@ const isPending = computed(() => {
 
 const statusTitle = computed(() => {
   if (isSuccess.value) {
+    if (resolvedOrderType.value === 'subscription') return t('payment.result.subscriptionSuccess')
+    if (resolvedOrderType.value === 'balance_package') return t('payment.result.balancePackageSuccess')
     return t('payment.result.success')
   }
   if (isPending.value) {
@@ -196,6 +206,12 @@ function setResolvedOrder(nextOrder: ResolvedOrder | null): void {
   order.value = nextOrder
   if (nextOrder && 'currency' in nextOrder && nextOrder.currency) {
     currency.value = normalizePaymentCurrency(nextOrder.currency)
+  }
+  if (nextOrder && 'order_type' in nextOrder) {
+    const orderType = String(nextOrder.order_type || '')
+    if (orderType === 'balance' || orderType === 'subscription' || orderType === 'balance_package') {
+      resolvedOrderType.value = orderType
+    }
   }
 }
 
@@ -354,6 +370,9 @@ onMounted(async () => {
   }
   if (restored?.currency) {
     currency.value = normalizePaymentCurrency(restored.currency)
+  }
+  if (restored?.orderType) {
+    resolvedOrderType.value = restored.orderType
   }
   if (!outTradeNo && restored?.outTradeNo) {
     outTradeNo = restored.outTradeNo

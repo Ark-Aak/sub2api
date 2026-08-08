@@ -211,6 +211,7 @@ const orderTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allOrderTypes') },
   { value: 'balance', label: t('payment.admin.balanceOrder') },
   { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
+  { value: 'balance_package', label: t('payment.admin.balancePackageOrder') },
 ])
 
 async function showOrderDetail(order: PaymentOrder) {

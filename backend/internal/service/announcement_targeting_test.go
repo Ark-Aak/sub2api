@@ -38,13 +38,28 @@ func TestAnnouncementTargeting_NormalizeAndValidate_RejectsInvalidCondition(t *t
 	require.ErrorIs(t, err, ErrAnnouncementInvalidTarget)
 }
 
-func TestAnnouncementTargeting_Matches_AndOrSemantics(t *testing.T) {
+func TestAnnouncementTargeting_NormalizeAndValidate_RejectsRetiredSubscriptionCondition(t *testing.T) {
+	targeting := AnnouncementTargeting{
+		AnyOf: []AnnouncementConditionGroup{{
+			AllOf: []AnnouncementCondition{{
+				Type:     AnnouncementConditionTypeSubscription,
+				Operator: AnnouncementOperatorIn,
+				GroupIDs: []int64{10},
+			}},
+		}},
+	}
+
+	_, err := targeting.NormalizeAndValidate()
+	require.ErrorIs(t, err, ErrAnnouncementInvalidTarget)
+}
+
+func TestAnnouncementTargeting_Matches_BalanceAndOrSemantics(t *testing.T) {
 	targeting := AnnouncementTargeting{
 		AnyOf: []AnnouncementConditionGroup{
 			{
 				AllOf: []AnnouncementCondition{
 					{Type: AnnouncementConditionTypeBalance, Operator: AnnouncementOperatorGTE, Value: 100},
-					{Type: AnnouncementConditionTypeSubscription, Operator: AnnouncementOperatorIn, GroupIDs: []int64{10}},
+					{Type: AnnouncementConditionTypeBalance, Operator: AnnouncementOperatorLT, Value: 200},
 				},
 			},
 			{
@@ -59,8 +74,8 @@ func TestAnnouncementTargeting_Matches_AndOrSemantics(t *testing.T) {
 	require.True(t, targeting.Matches(4.99, nil))
 	require.False(t, targeting.Matches(5, nil))
 
-	// 命中第 1 组（balance >= 100 AND 订阅 in [10]）
-	require.False(t, targeting.Matches(100, map[int64]struct{}{}))
-	require.False(t, targeting.Matches(99.9, map[int64]struct{}{10: {}}))
-	require.True(t, targeting.Matches(100, map[int64]struct{}{10: {}}))
+	// 命中第 1 组（100 <= balance < 200）
+	require.False(t, targeting.Matches(99.9, nil))
+	require.True(t, targeting.Matches(100, nil))
+	require.False(t, targeting.Matches(200, nil))
 }

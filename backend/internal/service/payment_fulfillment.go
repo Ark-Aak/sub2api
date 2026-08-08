@@ -218,10 +218,136 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) erro
 	if err != nil {
 		return fmt.Errorf("get order: %w", err)
 	}
-	if o.OrderType == payment.OrderTypeSubscription {
-		return s.ExecuteSubscriptionFulfillment(ctx, oid)
+	switch o.OrderType {
+	case payment.OrderTypeBalancePackage:
+		return s.ExecuteBalancePackageFulfillment(ctx, oid)
+	case payment.OrderTypeBalance:
+		return s.ExecuteBalanceFulfillment(ctx, oid)
+	default:
+		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "legacy subscription fulfillment is disabled")
 	}
-	return s.ExecuteBalanceFulfillment(ctx, oid)
+}
+
+type balancePackageOrderSnapshot struct {
+	PlanID          int64
+	PlanName        string
+	BalanceAmount   float64
+	ValidityDays    int
+	ValidityUnit    string
+	DailyLimitUSD   *float64
+	WeeklyLimitUSD  *float64
+	MonthlyLimitUSD *float64
+}
+
+func (s *PaymentService) loadBalancePackageOrderSnapshot(ctx context.Context, orderID int64) (*balancePackageOrderSnapshot, error) {
+	rows, err := s.entClient.QueryContext(ctx, `SELECT plan_id,plan_name,balance_amount,validity_days,validity_unit,daily_limit_usd,weekly_limit_usd,monthly_limit_usd
+		FROM balance_package_order_snapshots WHERE order_id=$1`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return nil, infraerrors.BadRequest("BALANCE_PACKAGE_SNAPSHOT_MISSING", "balance package order snapshot is missing")
+	}
+	var snapshot balancePackageOrderSnapshot
+	if err := rows.Scan(&snapshot.PlanID, &snapshot.PlanName, &snapshot.BalanceAmount, &snapshot.ValidityDays, &snapshot.ValidityUnit,
+		&snapshot.DailyLimitUSD, &snapshot.WeeklyLimitUSD, &snapshot.MonthlyLimitUSD); err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+func (s *PaymentService) ExecuteBalancePackageFulfillment(ctx context.Context, oid int64) error {
+	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
+	if err != nil {
+		return infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	if o.Status == OrderStatusCompleted {
+		return nil
+	}
+	if psIsRefundStatus(o.Status) {
+		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
+	}
+	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
+		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
+	}
+	lease, err := s.acquirePaymentFulfillmentLease(ctx, o)
+	if err != nil {
+		return err
+	}
+	if lease == nil {
+		return nil
+	}
+	if err := s.doBalancePackage(ctx, o, lease); err != nil {
+		s.markFailed(ctx, oid, lease, err)
+		return err
+	}
+	return nil
+}
+
+func (s *PaymentService) doBalancePackage(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease) error {
+	snapshot, err := s.loadBalancePackageOrderSnapshot(ctx, o.ID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin balance package fulfillment tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txClient := tx.Client()
+	txCtx := dbent.NewTxContext(ctx, tx)
+	validityDays := psComputeValidityDays(snapshot.ValidityDays, snapshot.ValidityUnit)
+	if validityDays <= 0 {
+		return errors.New("invalid balance package validity")
+	}
+	startsAt := time.Now().UTC()
+	expiresAt := startsAt.Add(time.Duration(validityDays) * 24 * time.Hour)
+	monthlyLimit := snapshot.BalanceAmount
+	if snapshot.MonthlyLimitUSD != nil {
+		monthlyLimit = *snapshot.MonthlyLimitUSD
+	}
+	if monthlyLimit <= 0 {
+		return errors.New("invalid balance package monthly limit")
+	}
+	rows, err := txClient.QueryContext(txCtx, `INSERT INTO user_balance_packages
+		(user_id,plan_id,source_order_id,name,status,total_amount,remaining_amount,daily_limit_usd,weekly_limit_usd,monthly_limit_usd,starts_at,expires_at)
+		VALUES ($1,$2,$3,$4,'active',$5,$5,$6,$7,$8,$9,$10)
+		ON CONFLICT (source_order_id) DO NOTHING RETURNING id`,
+		o.UserID, snapshot.PlanID, o.ID, snapshot.PlanName, monthlyLimit, snapshot.DailyLimitUSD, snapshot.WeeklyLimitUSD, monthlyLimit, startsAt, expiresAt)
+	if err != nil {
+		return fmt.Errorf("grant balance package: %w", err)
+	}
+	var packageID int64
+	inserted := false
+	if rows.Next() {
+		inserted = true
+		err = rows.Scan(&packageID)
+	}
+	if closeErr := rows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if inserted {
+		requestID := fmt.Sprintf("payment_order:%d", o.ID)
+		if err := recordBalancePackageGrant(txCtx, txClient, o.UserID, packageID, requestID, monthlyLimit, o.ID, snapshot.PlanID); err != nil {
+			return fmt.Errorf("record balance package grant: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit balance package fulfillment: %w", err)
+	}
+	if s.redeemService != nil && s.redeemService.billingCacheService != nil {
+		if err := s.redeemService.billingCacheService.InvalidateUserBalance(ctx, o.UserID); err != nil {
+			return fmt.Errorf("invalidate balance cache after package fulfillment: %w", err)
+		}
+	}
+	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
+		return err
+	}
+	return s.markCompleted(ctx, o, lease, "BALANCE_PACKAGE_SUCCESS")
 }
 
 func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int64) error {
@@ -250,6 +376,14 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 		return err
 	}
 	return nil
+}
+
+func recordBalancePackageGrant(ctx context.Context, client *dbent.Client, userID, packageID int64, requestID string, amount float64, orderID, planID int64) error {
+	_, err := client.ExecContext(ctx, `INSERT INTO balance_package_ledger
+		(user_id,package_id,request_id,api_key_id,entry_type,source_type,source_id,amount,balance_after,metadata)
+		VALUES ($1,$2,$3,0,'grant','package',$2,$4,$4,jsonb_build_object('order_id',$5::bigint,'plan_id',$6::bigint))`,
+		userID, packageID, requestID, amount, orderID, planID)
+	return err
 }
 
 func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *dbent.PaymentOrder) (*paymentFulfillmentLease, error) {
@@ -398,8 +532,6 @@ func (s *PaymentService) dispatchPaymentFulfillmentNotification(o *dbent.Payment
 		switch auditAction {
 		case "RECHARGE_SUCCESS":
 			err = s.sendBalanceRechargeSuccessNotification(ctx, o)
-		case "SUBSCRIPTION_SUCCESS":
-			err = s.sendSubscriptionPurchaseSuccessNotification(ctx, o)
 		default:
 			return
 		}
@@ -429,184 +561,6 @@ func (s *PaymentService) sendBalanceRechargeSuccessNotification(ctx context.Cont
 			"order_id":        strconv.FormatInt(o.ID, 10),
 		},
 	})
-}
-
-func (s *PaymentService) sendSubscriptionPurchaseSuccessNotification(ctx context.Context, o *dbent.PaymentOrder) error {
-	variables := map[string]string{
-		"subscription_group": "Subscription",
-		"subscription_days":  "",
-		"expiry_time":        "",
-		"order_id":           strconv.FormatInt(o.ID, 10),
-	}
-	if o.SubscriptionDays != nil {
-		variables["subscription_days"] = strconv.Itoa(*o.SubscriptionDays)
-	}
-	if o.SubscriptionGroupID != nil {
-		if s.groupRepo != nil {
-			if group, err := s.groupRepo.GetByID(ctx, *o.SubscriptionGroupID); err == nil && group != nil && strings.TrimSpace(group.Name) != "" {
-				variables["subscription_group"] = group.Name
-			}
-		}
-		if s.subscriptionSvc != nil {
-			if sub, err := s.subscriptionSvc.GetActiveSubscription(ctx, o.UserID, *o.SubscriptionGroupID); err == nil && sub != nil {
-				variables["expiry_time"] = sub.ExpiresAt.Format("2006-01-02 15:04")
-			}
-		}
-	}
-	return s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-		Event:          NotificationEmailEventSubscriptionPurchaseSuccess,
-		RecipientEmail: o.UserEmail,
-		RecipientName:  firstNonEmpty(o.UserName, o.UserEmail),
-		UserID:         o.UserID,
-		SourceType:     "payment_order",
-		SourceID:       strconv.FormatInt(o.ID, 10),
-		Variables:      variables,
-	})
-}
-
-func (s *PaymentService) ExecuteSubscriptionFulfillment(ctx context.Context, oid int64) error {
-	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
-	if err != nil {
-		return infraerrors.NotFound("NOT_FOUND", "order not found")
-	}
-	if o.Status == OrderStatusCompleted {
-		return nil
-	}
-	if psIsRefundStatus(o.Status) {
-		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
-	}
-	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
-		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
-	}
-	if o.SubscriptionGroupID == nil || o.SubscriptionDays == nil {
-		return infraerrors.BadRequest("INVALID_STATUS", "missing subscription info")
-	}
-	lease, err := s.acquirePaymentFulfillmentLease(ctx, o)
-	if err != nil {
-		return err
-	}
-	if lease == nil {
-		return nil
-	}
-	if err := s.doSub(ctx, o, lease); err != nil {
-		s.markFailed(ctx, oid, lease, err)
-		return err
-	}
-	return nil
-}
-
-func (s *PaymentService) doSub(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease) error {
-	gid := *o.SubscriptionGroupID
-	days := *o.SubscriptionDays
-	g, err := s.groupRepo.GetByID(ctx, gid)
-	if err != nil || g.Status != payment.EntityStatusActive {
-		return fmt.Errorf("group %d no longer exists or inactive", gid)
-	}
-	if err := s.ensurePaymentSubscriptionAssigned(ctx, o, gid, days); err != nil {
-		return err
-	}
-	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
-		return err
-	}
-	return s.markCompleted(ctx, o, lease, "SUBSCRIPTION_SUCCESS")
-}
-
-func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, o *dbent.PaymentOrder, groupID int64, days int) error {
-	if s.subscriptionSvc == nil {
-		return errors.New("subscription service is unavailable")
-	}
-
-	tx, err := s.entClient.Tx(ctx)
-	if err != nil {
-		return fmt.Errorf("begin subscription fulfillment tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	txCtx := dbent.NewTxContext(ctx, tx)
-	txClient := tx.Client()
-	alreadyAssigned, err := hasPaymentSubscriptionAssignmentAudit(txCtx, txClient, o.ID)
-	if err != nil {
-		return fmt.Errorf("check subscription assignment audit: %w", err)
-	}
-
-	recoveredFromNote := false
-	if !alreadyAssigned {
-		orderNote := paymentSubscriptionOrderNote(o.ID)
-		existing, lookupErr := s.subscriptionSvc.userSubRepo.GetByUserIDAndGroupID(txCtx, o.UserID, groupID)
-		switch {
-		case lookupErr == nil && existing != nil && hasPaymentSubscriptionOrderNote(existing.Notes, orderNote):
-			recoveredFromNote = true
-		case lookupErr != nil && !errors.Is(lookupErr, ErrSubscriptionNotFound):
-			return fmt.Errorf("check existing subscription assignment: %w", lookupErr)
-		default:
-			if _, _, err := s.subscriptionSvc.assignOrExtendSubscription(txCtx, &AssignSubscriptionInput{
-				UserID:       o.UserID,
-				GroupID:      groupID,
-				ValidityDays: days,
-				AssignedBy:   0,
-				Notes:        orderNote,
-			}, true); err != nil {
-				return fmt.Errorf("assign subscription: %w", err)
-			}
-		}
-
-		detail, _ := json.Marshal(map[string]any{
-			"groupID":           groupID,
-			"validityDays":      days,
-			"recoveredFromNote": recoveredFromNote,
-		})
-		if _, err := txClient.PaymentAuditLog.Create().
-			SetOrderID(strconv.FormatInt(o.ID, 10)).
-			SetAction("SUBSCRIPTION_ASSIGNED").
-			SetDetail(string(detail)).
-			SetOperator("system").
-			Save(txCtx); err != nil {
-			if dbent.IsConstraintError(err) {
-				_ = tx.Rollback()
-				claimed, checkErr := hasPaymentSubscriptionAssignmentAudit(ctx, s.entClient, o.ID)
-				if checkErr == nil && claimed {
-					return s.subscriptionSvc.invalidateSubscriptionCaches(o.UserID, groupID)
-				}
-			}
-			return fmt.Errorf("record subscription assignment audit: %w", err)
-		}
-	} else {
-		slog.Info("subscription already assigned for order, skipping", "orderID", o.ID, "groupID", groupID)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit subscription fulfillment tx: %w", err)
-	}
-	// Assignment cache invalidation is deferred while this transaction is open,
-	// then performed synchronously against the committed subscription.
-	if err := s.subscriptionSvc.invalidateSubscriptionCaches(o.UserID, groupID); err != nil {
-		return fmt.Errorf("invalidate subscription cache after fulfillment: %w", err)
-	}
-	return nil
-}
-
-func hasPaymentSubscriptionAssignmentAudit(ctx context.Context, client *dbent.Client, orderID int64) (bool, error) {
-	count, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.ActionIn("SUBSCRIPTION_ASSIGNED", "SUBSCRIPTION_SUCCESS"),
-		).
-		Limit(1).
-		Count(ctx)
-	return count > 0, err
-}
-
-func paymentSubscriptionOrderNote(orderID int64) string {
-	return fmt.Sprintf("payment order %d", orderID)
-}
-
-func hasPaymentSubscriptionOrderNote(notes string, orderNote string) bool {
-	for _, line := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(line) == orderNote {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *PaymentService) hasAuditLog(ctx context.Context, orderID int64, action string) bool {
@@ -699,7 +653,7 @@ func affiliateRebateBaseAmount(o *dbent.PaymentOrder) float64 {
 		return 0
 	}
 	switch o.OrderType {
-	case payment.OrderTypeBalance, payment.OrderTypeSubscription:
+	case payment.OrderTypeBalance, payment.OrderTypeBalancePackage:
 		return o.Amount
 	default:
 		return 0

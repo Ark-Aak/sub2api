@@ -39,8 +39,9 @@ const (
 
 // Order types distinguish balance recharges from subscription purchases.
 const (
-	OrderTypeBalance      = "balance"
-	OrderTypeSubscription = "subscription"
+	OrderTypeBalance        = "balance"
+	OrderTypeSubscription   = "subscription"
+	OrderTypeBalancePackage = "balance_package"
 )
 
 // Entity statuses shared across users, groups, etc.
@@ -50,9 +51,10 @@ const (
 
 // Deduction types for refund flow.
 const (
-	DeductionTypeBalance      = "balance"
-	DeductionTypeSubscription = "subscription"
-	DeductionTypeNone         = "none"
+	DeductionTypeBalance        = "balance"
+	DeductionTypeSubscription   = "subscription"
+	DeductionTypeBalancePackage = "balance_package"
+	DeductionTypeNone           = "none"
 )
 
 // Payment notification status values.

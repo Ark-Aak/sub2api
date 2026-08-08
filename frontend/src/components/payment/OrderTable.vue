@@ -19,7 +19,7 @@
           ({{ t('payment.orders.fee') }} {{ row.fee_rate }}%)
         </span>
         <div v-if="row.amount !== row.pay_amount" class="text-xs text-gray-500">
-          {{ t('payment.orders.creditedAmount') }}: {{ creditedAmountSymbol }}{{ row.amount.toFixed(2) }}
+          {{ row.order_type === 'balance' ? t('payment.orders.creditedAmount') : t('payment.orders.baseAmount') }}: {{ creditedAmountSymbol }}{{ row.amount.toFixed(2) }}
         </div>
       </div>
     </template>
@@ -28,6 +28,9 @@
     </template>
     <template #cell-status="{ value }">
       <OrderStatusBadge :status="value" />
+    </template>
+    <template #cell-order_type="{ value }">
+      <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.admin.' + value + 'Order', value) }}</span>
     </template>
     <template #cell-created_at="{ value }">
       <span class="text-xs text-gray-500 dark:text-gray-400">{{ formatDate(value) }}</span>
@@ -75,6 +78,7 @@ const columns = computed((): Column[] => {
     { key: 'pay_amount', label: t('payment.orders.payAmount') },
     { key: 'payment_type', label: t('payment.orders.paymentMethod') },
     { key: 'status', label: t('payment.orders.status') },
+    { key: 'order_type', label: t('payment.orders.orderType') },
     { key: 'created_at', label: t('payment.orders.createdAt') },
     { key: 'actions', label: t('common.actions') },
   )

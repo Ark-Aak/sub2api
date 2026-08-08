@@ -1,5 +1,5 @@
 <template>
-  <BaseDialog :show="show" :title="plan ? t('payment.admin.editPlan') : t('payment.admin.createPlan')" width="wide" @close="emit('close')">
+  <BaseDialog :show="show" :title="dialogTitle" width="wide" @close="emit('close')">
     <form id="plan-form" @submit.prevent="handleSavePlan" class="space-y-4">
       <div class="grid grid-cols-2 gap-4">
         <div>
@@ -7,29 +7,8 @@
           <input v-model="planForm.name" type="text" class="input" required />
         </div>
         <div>
-          <label class="input-label">{{ t('payment.admin.group') }} <span class="text-red-500">*</span></label>
-          <Select v-model="planForm.group_id" :options="groupOptions" :placeholder="t('payment.admin.selectGroup')" class="w-full">
-            <template #selected="{ option }">
-              <span v-if="option?.platform" :class="platformTextClass(String(option.platform))">{{ option.label }}</span>
-              <span v-else>{{ option?.label || t('payment.admin.selectGroup') }}</span>
-            </template>
-            <template #option="{ option, selected }">
-              <span class="flex-1 truncate text-left" :class="option.platform ? platformTextClass(String(option.platform)) : ''">{{ option.label }}</span>
-              <Icon v-if="selected" name="check" size="sm" class="text-primary-500" :stroke-width="2" />
-            </template>
-          </Select>
-        </div>
-      </div>
-
-      <!-- Group Info Preview -->
-      <div v-if="selectedGroupInfo" class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-800">
-        <div class="mb-2 flex items-center gap-2">
-          <GroupBadge :name="selectedGroupInfo.name" :platform="selectedGroupInfo.platform" :rate-multiplier="selectedGroupInfo.rate_multiplier" />
-        </div>
-        <div class="grid grid-cols-2 gap-2 text-xs">
-          <div><span class="text-gray-500">{{ t('payment.admin.dailyLimit') }}:</span> <span class="ml-1 font-medium text-gray-700 dark:text-gray-300">{{ selectedGroupInfo.daily_limit_usd != null ? '$' + selectedGroupInfo.daily_limit_usd : t('payment.admin.unlimited') }}</span></div>
-          <div><span class="text-gray-500">{{ t('payment.admin.weeklyLimit') }}:</span> <span class="ml-1 font-medium text-gray-700 dark:text-gray-300">{{ selectedGroupInfo.weekly_limit_usd != null ? '$' + selectedGroupInfo.weekly_limit_usd : t('payment.admin.unlimited') }}</span></div>
-          <div><span class="text-gray-500">{{ t('payment.admin.monthlyLimit') }}:</span> <span class="ml-1 font-medium text-gray-700 dark:text-gray-300">{{ selectedGroupInfo.monthly_limit_usd != null ? '$' + selectedGroupInfo.monthly_limit_usd : t('payment.admin.unlimited') }}</span></div>
+          <label class="input-label">{{ t('payment.admin.monthlyLimit') }} <span class="text-red-500">*</span></label>
+          <input v-model.number="planForm.monthly_limit_usd" type="number" step="0.01" min="0.01" class="input" required />
         </div>
       </div>
 
@@ -38,14 +17,19 @@
         <div>
           <label class="input-label">{{ t('payment.admin.price') }} <span class="text-red-500">*</span></label>
           <input v-model.number="planForm.price" type="number" step="0.01" min="0.01" class="input" required />
-          <p v-if="subscriptionCnyPreview" class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400">
-            {{ t('payment.admin.subscriptionCnyPayPreview', { amount: subscriptionCnyPreview.amount }) }}
-            <span v-if="subscriptionCnyPreview.feeRate > 0">
-              {{ t('payment.admin.subscriptionCnyPayPreviewWithFee', { feeRate: subscriptionCnyPreview.feeRate, total: subscriptionCnyPreview.total }) }}
+          <p v-if="balancePackageCnyPreview" class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400">
+            {{ t('payment.admin.balancePackageCnyPayPreview', { amount: balancePackageCnyPreview.amount }) }}
+            <span v-if="balancePackageCnyPreview.feeRate > 0">
+              {{ t('payment.admin.balancePackageCnyPayPreviewWithFee', { feeRate: balancePackageCnyPreview.feeRate, total: balancePackageCnyPreview.total }) }}
             </span>
           </p>
         </div>
         <div><label class="input-label">{{ t('payment.admin.originalPrice') }}</label><input v-model.number="planForm.original_price" type="number" step="0.01" min="0" class="input" /></div>
+      </div>
+      <div class="grid grid-cols-2 gap-4">
+        <div><label class="input-label">{{ t('payment.admin.dailyLimit') }}</label><input v-model.number="planForm.daily_limit_usd" type="number" step="0.01" min="0" class="input" :placeholder="t('payment.admin.unlimited')" /></div>
+        <div><label class="input-label">{{ t('payment.admin.weeklyLimit') }}</label><input v-model.number="planForm.weekly_limit_usd" type="number" step="0.01" min="0" class="input" :placeholder="t('payment.admin.unlimited')" /></div>
+        <p class="col-span-2 -mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.balancePackageLimitHint') }}</p>
       </div>
       <div class="grid grid-cols-2 gap-4">
         <div><label class="input-label">{{ t('payment.admin.validity') }} <span class="text-red-500">*</span></label><input v-model.number="planForm.validity_days" type="number" min="1" class="input" required /></div>
@@ -63,6 +47,10 @@
         <label class="input-label">{{ t('payment.admin.features') }}</label>
         <textarea v-model="planFeaturesText" rows="3" class="input" :placeholder="t('payment.admin.featuresPlaceholder')"></textarea>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.featuresHint') }}</p>
+      </div>
+      <div>
+        <label class="input-label">{{ t('payment.admin.productName') }}</label>
+        <input v-model="planForm.product_name" type="text" maxlength="100" class="input" />
       </div>
       <div class="flex items-center gap-3">
         <label class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.admin.forSale') }}</label>
@@ -98,18 +86,14 @@ import { adminPaymentAPI } from '@/api/admin/payment'
 import type { AdminPaymentConfig } from '@/api/admin/payment'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatPaymentAmount } from '@/components/payment/currency'
-import type { SubscriptionPlan } from '@/types/payment'
-import type { AdminGroup } from '@/types'
+import { calculatePaymentTotal, normalizePaymentFeeMode } from '@/utils/paymentFee'
+import type { BalancePackagePlan } from '@/types/payment'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
-import Icon from '@/components/icons/Icon.vue'
-import GroupBadge from '@/components/common/GroupBadge.vue'
-import { platformTextClass } from '@/utils/platformColors'
 
 const props = defineProps<{
   show: boolean
-  plan: SubscriptionPlan | null
-  groups: AdminGroup[]
+  plan: BalancePackagePlan | null
   paymentConfig?: AdminPaymentConfig | null
 }>()
 
@@ -122,8 +106,9 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const saving = ref(false)
-const planForm = reactive({ name: '', group_id: null as number | null, description: '', price: 0, original_price: 0, currency: '', validity_days: 30, validity_unit: 'days', sort_order: 0, for_sale: true })
+const planForm = reactive({ name: '', description: '', price: 0, original_price: 0, currency: '', validity_days: 30, validity_unit: 'days', sort_order: 0, for_sale: true, daily_limit_usd: 0, weekly_limit_usd: 0, monthly_limit_usd: 0, product_name: '' })
 const planFeaturesText = ref('')
+const dialogTitle = computed(() => props.plan ? t('payment.admin.editBalancePackage') : t('payment.admin.createBalancePackage'))
 
 const validityUnitOptions = computed(() => [
   { value: 'days', label: t('payment.admin.days') },
@@ -131,38 +116,19 @@ const validityUnitOptions = computed(() => [
   { value: 'months', label: t('payment.admin.months') },
 ])
 
-const groupOptions = computed(() =>
-  props.groups
-    .filter(g => g.subscription_type === 'subscription')
-    .map(g => ({
-      value: g.id,
-      label: `${g.name} — ${g.platform} (${g.rate_multiplier}x)`,
-      platform: g.platform,
-    })),
-)
-
-const selectedGroupInfo = computed(() => {
-  if (!planForm.group_id) return null
-  return props.groups.find(g => g.id === planForm.group_id) || null
-})
-
 function roundCnyAmount(value: number): number {
   return Math.round(value * 100) / 100
 }
 
-function ceilCnyAmount(value: number): number {
-  return Math.ceil(value * 100) / 100
-}
-
-const subscriptionCnyPreview = computed(() => {
+const balancePackageCnyPreview = computed(() => {
   const price = Number(planForm.price) || 0
-  const rate = Number(props.paymentConfig?.subscription_usd_to_cny_rate) || 0
+  const rate = Number(props.paymentConfig?.balance_package_usd_to_cny_rate) || 0
   if (price <= 0 || rate <= 0) return null
 
   const amount = roundCnyAmount(price * rate)
   const feeRate = Number(props.paymentConfig?.recharge_fee_rate) || 0
-  const fee = feeRate > 0 ? ceilCnyAmount((amount * feeRate) / 100) : 0
-  const total = feeRate > 0 ? roundCnyAmount(amount + fee) : amount
+  const feeMode = normalizePaymentFeeMode(props.paymentConfig?.recharge_fee_mode)
+  const total = feeRate > 0 ? calculatePaymentTotal(amount, feeRate, feeMode, 2) : amount
 
   return {
     amount: formatPaymentAmount(amount, 'CNY'),
@@ -175,10 +141,10 @@ const subscriptionCnyPreview = computed(() => {
 watch(() => props.show, (visible) => {
   if (!visible) return
   if (props.plan) {
-    Object.assign(planForm, { name: props.plan.name, group_id: props.plan.group_id, description: props.plan.description, price: props.plan.price, original_price: props.plan.original_price || 0, currency: props.plan.currency || '', validity_days: props.plan.validity_days, validity_unit: props.plan.validity_unit || 'days', sort_order: props.plan.sort_order || 0, for_sale: props.plan.for_sale })
-    planFeaturesText.value = (props.plan.features || []).join('\n')
+    Object.assign(planForm, { name: props.plan.name, description: props.plan.description, price: props.plan.price, original_price: props.plan.original_price || 0, currency: props.plan.currency || '', validity_days: props.plan.validity_days, validity_unit: props.plan.validity_unit || 'days', sort_order: props.plan.sort_order || 0, for_sale: props.plan.for_sale, daily_limit_usd: props.plan.daily_limit_usd || 0, weekly_limit_usd: props.plan.weekly_limit_usd || 0, monthly_limit_usd: props.plan.monthly_limit_usd || props.plan.balance_amount || 0, product_name: props.plan.product_name || '' })
+    planFeaturesText.value = Array.isArray(props.plan.features) ? props.plan.features.join('\n') : (props.plan.features || '')
   } else {
-    Object.assign(planForm, { name: '', group_id: null, description: '', price: 0, original_price: 0, currency: '', validity_days: 30, validity_unit: 'days', sort_order: 0, for_sale: true })
+    Object.assign(planForm, { name: '', description: '', price: 0, original_price: 0, currency: '', validity_days: 30, validity_unit: 'days', sort_order: 0, for_sale: true, daily_limit_usd: 0, weekly_limit_usd: 0, monthly_limit_usd: 0, product_name: '' })
     planFeaturesText.value = ''
   }
 })
@@ -186,9 +152,8 @@ watch(() => props.show, (visible) => {
 /** Build request payload with snake_case keys matching backend JSON tags */
 function buildPlanPayload() {
   const features = planFeaturesText.value.split('\n').map(f => f.trim()).filter(Boolean).join('\n')
-  return {
+  const base = {
     name: planForm.name,
-    group_id: planForm.group_id,
     description: planForm.description,
     price: planForm.price,
     original_price: planForm.original_price || 0,
@@ -199,11 +164,19 @@ function buildPlanPayload() {
     for_sale: planForm.for_sale,
     features,
   }
+  const limitValue = (value: number) => value > 0 ? value : (props.plan ? 0 : null)
+  return {
+    ...base,
+    daily_limit_usd: limitValue(planForm.daily_limit_usd),
+    weekly_limit_usd: limitValue(planForm.weekly_limit_usd),
+    monthly_limit_usd: planForm.monthly_limit_usd,
+    product_name: planForm.product_name.trim(),
+  }
 }
 
 async function handleSavePlan() {
-  if (!planForm.group_id) {
-    appStore.showError(t('payment.admin.groupRequired'))
+  if (!planForm.monthly_limit_usd || planForm.monthly_limit_usd <= 0) {
+    appStore.showError(t('payment.admin.monthlyLimitRequired'))
     return
   }
   if (!planForm.price || planForm.price <= 0) {
@@ -217,8 +190,8 @@ async function handleSavePlan() {
   saving.value = true
   try {
     const data = buildPlanPayload()
-    if (props.plan) { await adminPaymentAPI.updatePlan(props.plan.id, data) }
-    else { await adminPaymentAPI.createPlan(data) }
+    if (props.plan) await adminPaymentAPI.updateBalancePackagePlan(props.plan.id, data)
+    else await adminPaymentAPI.createBalancePackagePlan(data)
     appStore.showSuccess(t('common.saved'))
     emit('close')
     emit('saved')

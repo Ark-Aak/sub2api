@@ -121,6 +121,14 @@ func (Group) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}),
+		field.Float("novelai_price_per_anlas").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).
+			Default(0.003).
+			Comment("NovelAI 每 Anlas 单价（USD）"),
+		field.Float("novelai_base_fee").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).
+			Default(0).
+			Comment("NovelAI 每次成功请求的基础收费（USD，不参与分组倍率）"),
 		field.Float("batch_image_discount_multiplier").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0.5).

@@ -9,17 +9,18 @@ import {
   type DefaultPlatformQuotasMap,
 } from "@/api/admin/settings";
 
-/** 全 null 的 5 平台 map，用于断言归一化默认值 */
+/** 全 null 的 6 平台 map，用于断言归一化默认值 */
 const allNullQuotas: DefaultPlatformQuotasMap = {
   anthropic: { daily: null, weekly: null, monthly: null },
   openai:    { daily: null, weekly: null, monthly: null },
   gemini:    { daily: null, weekly: null, monthly: null },
   antigravity: { daily: null, weekly: null, monthly: null },
   grok: { daily: null, weekly: null, monthly: null },
+  novelai: { daily: null, weekly: null, monthly: null },
 }
 
 describe("admin settings auth source defaults helpers", () => {
-  it("builds auth source defaults state from flat settings fields", () => {
+  it("ignores legacy subscription defaults when building auth source state", () => {
     const state = buildAuthSourceDefaultsState({
       auth_source_default_email_balance: 9.5,
       auth_source_default_email_concurrency: 3,
@@ -40,7 +41,7 @@ describe("admin settings auth source defaults helpers", () => {
     expect(state.email).toEqual({
       balance: 9.5,
       concurrency: 3,
-      subscriptions: [{ group_id: 1, validity_days: 30 }],
+      subscriptions: [],
       grant_on_signup: false,
       grant_on_first_bind: true,
       platform_quotas: allNullQuotas,
@@ -48,7 +49,7 @@ describe("admin settings auth source defaults helpers", () => {
     expect(state.linuxdo).toEqual({
       balance: 6,
       concurrency: 8,
-      subscriptions: [{ group_id: 2, validity_days: 60 }],
+      subscriptions: [],
       grant_on_signup: true,
       grant_on_first_bind: false,
       platform_quotas: allNullQuotas,
@@ -165,9 +166,7 @@ describe("admin settings auth source defaults helpers", () => {
       site_name: "Sub2API",
       auth_source_default_email_balance: 1.25,
       auth_source_default_email_concurrency: 2,
-      auth_source_default_email_subscriptions: [
-        { group_id: 3, validity_days: 7 },
-      ],
+      auth_source_default_email_subscriptions: [],
       auth_source_default_email_grant_on_signup: true,
       auth_source_default_email_grant_on_first_bind: false,
       auth_source_default_linuxdo_balance: 0,
@@ -177,9 +176,7 @@ describe("admin settings auth source defaults helpers", () => {
       auth_source_default_linuxdo_grant_on_first_bind: true,
       auth_source_default_oidc_balance: 4,
       auth_source_default_oidc_concurrency: 9,
-      auth_source_default_oidc_subscriptions: [
-        { group_id: 9, validity_days: 90 },
-      ],
+      auth_source_default_oidc_subscriptions: [],
       auth_source_default_oidc_grant_on_signup: true,
       auth_source_default_oidc_grant_on_first_bind: true,
       auth_source_default_wechat_balance: 2,
@@ -238,11 +235,12 @@ describe("normalizePlatformQuotasMap", () => {
     expect(result.gemini).toEqual({ daily: null, weekly: null, monthly: null });
     expect(result.antigravity).toEqual({ daily: null, weekly: null, monthly: null });
     expect(result.grok).toEqual({ daily: null, weekly: null, monthly: null });
+    expect(result.novelai).toEqual({ daily: null, weekly: null, monthly: null });
   });
 
-  it("无参数时返回全 5 平台全 null", () => {
+  it("无参数时返回全 6 平台全 null", () => {
     const result = normalizePlatformQuotasMap();
-    expect(Object.keys(result)).toHaveLength(5);
+    expect(Object.keys(result)).toHaveLength(6);
     for (const v of Object.values(result)) {
       expect(v).toEqual({ daily: null, weekly: null, monthly: null });
     }
@@ -290,7 +288,7 @@ describe("sanitizePlatformQuotasMap", () => {
 
   it("缺失平台填充为全 null", () => {
     const result = sanitizePlatformQuotasMap({});
-    expect(Object.keys(result)).toHaveLength(5);
+    expect(Object.keys(result)).toHaveLength(6);
     for (const v of Object.values(result)) {
       expect(v).toEqual({ daily: null, weekly: null, monthly: null });
     }

@@ -154,6 +154,20 @@ func (_u *PaymentOrderUpdate) AddFeeRate(v float64) *PaymentOrderUpdate {
 	return _u
 }
 
+// SetFeeMode sets the "fee_mode" field.
+func (_u *PaymentOrderUpdate) SetFeeMode(v string) *PaymentOrderUpdate {
+	_u.mutation.SetFeeMode(v)
+	return _u
+}
+
+// SetNillableFeeMode sets the "fee_mode" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableFeeMode(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetFeeMode(*v)
+	}
+	return _u
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_u *PaymentOrderUpdate) SetRechargeCode(v string) *PaymentOrderUpdate {
 	_u.mutation.SetRechargeCode(v)
@@ -778,6 +792,11 @@ func (_u *PaymentOrderUpdate) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.FeeMode(); ok {
+		if err := paymentorder.FeeModeValidator(v); err != nil {
+			return &ValidationError{Name: "fee_mode", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.fee_mode": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -880,6 +899,9 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.AddedFeeRate(); ok {
 		_spec.AddField(paymentorder.FieldFeeRate, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.FeeMode(); ok {
+		_spec.SetField(paymentorder.FieldFeeMode, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
@@ -1214,6 +1236,20 @@ func (_u *PaymentOrderUpdateOne) SetNillableFeeRate(v *float64) *PaymentOrderUpd
 // AddFeeRate adds value to the "fee_rate" field.
 func (_u *PaymentOrderUpdateOne) AddFeeRate(v float64) *PaymentOrderUpdateOne {
 	_u.mutation.AddFeeRate(v)
+	return _u
+}
+
+// SetFeeMode sets the "fee_mode" field.
+func (_u *PaymentOrderUpdateOne) SetFeeMode(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetFeeMode(v)
+	return _u
+}
+
+// SetNillableFeeMode sets the "fee_mode" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableFeeMode(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetFeeMode(*v)
+	}
 	return _u
 }
 
@@ -1854,6 +1890,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.FeeMode(); ok {
+		if err := paymentorder.FeeModeValidator(v); err != nil {
+			return &ValidationError{Name: "fee_mode", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.fee_mode": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -1973,6 +2014,9 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if value, ok := _u.mutation.AddedFeeRate(); ok {
 		_spec.AddField(paymentorder.FieldFeeRate, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.FeeMode(); ok {
+		_spec.SetField(paymentorder.FieldFeeMode, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)

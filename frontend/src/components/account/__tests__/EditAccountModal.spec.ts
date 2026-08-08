@@ -279,6 +279,22 @@ function buildGrokAPIKeyAccount() {
   } as any
 }
 
+function buildNovelAIAPIKeyAccount() {
+  return {
+    ...buildAccount(),
+    id: 7,
+    name: 'NovelAI API Key',
+    platform: 'novelai',
+    credentials: {
+      base_url: 'https://image.novelai.net',
+      model_mapping: {
+        'nai-diffusion-4-5-full': 'nai-diffusion-4-5-full'
+      }
+    },
+    credentials_status: { has_api_key: true }
+  } as any
+}
+
 function buildOpenAISetupTokenAccount() {
   return {
     ...buildAccount(),
@@ -881,6 +897,20 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     // 用户未输入新 key 时，payload 不应带 api_key，由后端合并保留旧值
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('api_key')
+  })
+
+  it('preserves a redacted NovelAI token and submits the native endpoint', async () => {
+    const account = buildNovelAIAPIKeyAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload?.credentials?.base_url).toBe('https://image.novelai.net')
+    expect(payload?.credentials).not.toHaveProperty('api_key')
   })
 
   it('allows saving apikey account against legacy backend without credentials_status', async () => {

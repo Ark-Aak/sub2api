@@ -49,10 +49,9 @@ vi.mock('@/components/common/BaseDialog.vue', () => ({
 }))
 
 import UserPlatformQuotaModal from '../UserPlatformQuotaModal.vue'
-import type { UserSubscription } from '@/types'
 
-function makeUser(overrides: { subscriptions?: UserSubscription[] } = {}) {
-  return { id: 99, email: 'u@example.com', ...overrides } as any
+function makeUser() {
+  return { id: 99, email: 'u@example.com' } as any
 }
 
 /** 挂载并触发 show：false → true，确保 watch 被激活 */
@@ -79,7 +78,7 @@ describe('UserPlatformQuotaModal', () => {
     expect(apiMocks.getPlatformQuotas).toHaveBeenCalledWith(99)
   })
 
-  it('空数据渲染 5 个 platform 行', async () => {
+  it('空数据渲染 6 个 platform 行', async () => {
     const w = await mountAndOpen()
     const html = w.html()
     expect(html).toContain('anthropic')
@@ -87,6 +86,7 @@ describe('UserPlatformQuotaModal', () => {
     expect(html).toContain('gemini')
     expect(html).toContain('antigravity')
     expect(html).toContain('grok')
+    expect(html).toContain('novelai')
   })
 
   it('已有数据正确填充 limit input', async () => {
@@ -98,13 +98,13 @@ describe('UserPlatformQuotaModal', () => {
     })
     const w = await mountAndOpen()
     const inputs = w.findAll('input[type=number]')
-    // 5 platforms × 3 windows = 15 inputs
-    expect(inputs.length).toBe(15)
+    // 6 platforms × 3 windows = 18 inputs
+    expect(inputs.length).toBe(18)
     // 第一个 input 是 anthropic.daily = 10
     expect((inputs[0].element as HTMLInputElement).value).toBe('10')
   })
 
-  it('保存提交完整 5 platform payload', async () => {
+  it('保存提交完整 6 platform payload', async () => {
     apiMocks.getPlatformQuotas.mockResolvedValueOnce({
       platform_quotas: [
         { platform: 'openai', daily_limit_usd: null, weekly_limit_usd: 20, monthly_limit_usd: null,
@@ -121,7 +121,7 @@ describe('UserPlatformQuotaModal', () => {
     expect(apiMocks.updatePlatformQuotas).toHaveBeenCalledTimes(1)
     const [uid, payload] = apiMocks.updatePlatformQuotas.mock.calls[0]
     expect(uid).toBe(99)
-    expect(payload).toHaveLength(5) // 5 platforms always submitted
+    expect(payload).toHaveLength(6) // 6 platforms always submitted
     const openai = payload.find((p: any) => p.platform === 'openai')
     expect(openai.weekly_limit_usd).toBe(20)
   })
@@ -187,60 +187,5 @@ describe('UserPlatformQuotaModal', () => {
     await flushPromises()
     expect(apiMocks.resetPlatformQuotaWindow).toHaveBeenCalledWith(99, 'anthropic', 'daily')
     confirmSpy.mockRestore()
-  })
-
-  describe('subscription warning banner', () => {
-    it('displays subscription warning when user has active subscription', async () => {
-      const w = mount(UserPlatformQuotaModal, {
-        props: {
-          show: true,
-          user: makeUser({
-            subscriptions: [
-              {
-                id: 1, user_id: 99, group_id: 1, status: 'active',
-                starts_at: '2026-01-01T00:00:00Z', expires_at: null,
-                daily_usage_usd: 0, weekly_usage_usd: 0, monthly_usage_usd: 0,
-                daily_window_start: null, weekly_window_start: null, monthly_window_start: null,
-                created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
-              } as UserSubscription,
-            ],
-          }),
-        },
-      })
-      await flushPromises()
-      expect(w.html()).toContain('admin.users.platformQuota.subscriptionWarning')
-    })
-
-    it('hides subscription warning when user has only expired subscriptions', async () => {
-      const w = mount(UserPlatformQuotaModal, {
-        props: {
-          show: true,
-          user: makeUser({
-            subscriptions: [
-              {
-                id: 2, user_id: 99, group_id: 1, status: 'expired',
-                starts_at: '2025-01-01T00:00:00Z', expires_at: '2025-12-31T00:00:00Z',
-                daily_usage_usd: 0, weekly_usage_usd: 0, monthly_usage_usd: 0,
-                daily_window_start: null, weekly_window_start: null, monthly_window_start: null,
-                created_at: '2025-01-01T00:00:00Z', updated_at: '2025-12-31T00:00:00Z',
-              } as UserSubscription,
-            ],
-          }),
-        },
-      })
-      await flushPromises()
-      expect(w.html()).not.toContain('admin.users.platformQuota.subscriptionWarning')
-    })
-
-    it('hides subscription warning when subscriptions is empty array', async () => {
-      const w = mount(UserPlatformQuotaModal, {
-        props: {
-          show: true,
-          user: makeUser({ subscriptions: [] }),
-        },
-      })
-      await flushPromises()
-      expect(w.html()).not.toContain('admin.users.platformQuota.subscriptionWarning')
-    })
   })
 })

@@ -453,6 +453,9 @@ func normalizeGrokMediaEligibilityUpdateExtra(account *Account, input *UpdateAcc
 }
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
+	if err := validateNovelAIAccountCredentials(input.Platform, input.Type, input.Credentials); err != nil {
+		return nil, err
+	}
 	// Probe/session state is system-managed. New accounts always start with automatic refresh disabled.
 	delete(accountExtra, UpstreamBillingProbeEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingProbeExtraKey)
@@ -665,6 +668,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 	}
+	if err := validateNovelAIAccountCredentials(account.Platform, account.Type, account.Credentials); err != nil {
+		return nil, err
+	}
 	// Extra 使用 map：需要区分“未提供(nil)”与“显式清空({})”。
 	// 关闭配额限制时前端会删除 quota_* 键并提交 extra:{}，此时也必须落库。
 	var requestedProbeEnabledUpdate *bool
@@ -849,6 +855,20 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	return updated, nil
+}
+
+func validateNovelAIAccountCredentials(platform, accountType string, credentials map[string]any) error {
+	if platform != PlatformNovelAI {
+		return nil
+	}
+	if accountType != AccountTypeAPIKey {
+		return infraerrors.BadRequest("NOVELAI_ACCOUNT_TYPE_INVALID", "NovelAI accounts must use the API key account type")
+	}
+	token, _ := credentials["api_key"].(string)
+	if strings.TrimSpace(token) == "" {
+		return infraerrors.BadRequest("NOVELAI_TOKEN_REQUIRED", "NovelAI token is required")
+	}
+	return nil
 }
 
 // UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键

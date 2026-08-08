@@ -43,6 +43,8 @@
                     ? 'https://cloudcode-pa.googleapis.com'
                     : account.platform === 'grok'
                       ? 'https://api.x.ai/v1'
+                      : account.platform === 'novelai'
+                        ? 'https://image.novelai.net'
                       : 'https://api.anthropic.com'
             "
           />
@@ -72,6 +74,8 @@
                     ? 'sk-...'
                     : account.platform === 'grok'
                       ? 'xai-...'
+                      : account.platform === 'novelai'
+                        ? 'NovelAI persistent access token'
                       : 'sk-ant-...'
             "
           />
@@ -2687,6 +2691,7 @@ const baseUrlHint = computed(() => {
   if (props.account.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (props.account.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (props.account.platform === 'grok') return ''
+  if (props.account.platform === 'novelai') return t('admin.accounts.novelai.baseUrlHint')
   return t('admin.accounts.baseUrlHint')
 })
 
@@ -3135,6 +3140,7 @@ const defaultBaseUrl = computed(() => {
   if (props.account?.platform === 'openai') return 'https://api.openai.com'
   if (props.account?.platform === 'gemini') return 'https://generativelanguage.googleapis.com'
   if (props.account?.platform === 'grok') return 'https://api.x.ai/v1'
+  if (props.account?.platform === 'novelai') return 'https://image.novelai.net'
   return 'https://api.anthropic.com'
 })
 
@@ -3464,6 +3470,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
           ? 'https://generativelanguage.googleapis.com'
           : newAccount.platform === 'grok'
             ? 'https://api.x.ai/v1'
+            : newAccount.platform === 'novelai'
+              ? 'https://image.novelai.net'
             : 'https://api.anthropic.com'
     editBaseUrl.value = (credentials.base_url as string) || platformDefaultUrl
 
@@ -3535,6 +3543,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
           ? 'https://generativelanguage.googleapis.com'
           : newAccount.platform === 'grok'
             ? 'https://api.x.ai/v1'
+            : newAccount.platform === 'novelai'
+              ? 'https://image.novelai.net'
             : 'https://api.anthropic.com'
     editBaseUrl.value = platformDefaultUrl
 

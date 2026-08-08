@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -125,6 +126,7 @@ type AdminPaymentOrderResult struct {
 	Amount              float64    `json:"amount"`
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
+	FeeMode             string     `json:"fee_mode"`
 	Currency            string     `json:"currency"`
 	RechargeCode        string     `json:"recharge_code,omitempty"`
 	OutTradeNo          string     `json:"out_trade_no"`
@@ -182,6 +184,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		Amount:              order.Amount,
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
+		FeeMode:             service.NormalizeRechargeFeeMode(order.FeeMode),
 		Currency:            service.PaymentOrderCurrency(order),
 		RechargeCode:        order.RechargeCode,
 		OutTradeNo:          order.OutTradeNo,
@@ -395,6 +398,173 @@ func (h *PaymentHandler) DeletePlan(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"message": "deleted"})
+}
+
+// ListBalancePackagePlans returns all balance package plans.
+func (h *PaymentHandler) ListBalancePackagePlans(c *gin.Context) {
+	plans, err := h.configService.ListBalancePackagePlans(c.Request.Context(), false)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, plans)
+}
+
+func (h *PaymentHandler) CreateBalancePackagePlan(c *gin.Context) {
+	var req service.CreateBalancePackagePlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	plan, err := h.configService.CreateBalancePackagePlan(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Created(c, plan)
+}
+
+func (h *PaymentHandler) UpdateBalancePackagePlan(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.UpdateBalancePackagePlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	plan, err := h.configService.UpdateBalancePackagePlan(c.Request.Context(), id, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, plan)
+}
+
+func (h *PaymentHandler) DeleteBalancePackagePlan(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.configService.DeleteBalancePackagePlan(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": "deleted"})
+}
+
+// ListBalancePackages returns a paginated cross-user package list.
+func (h *PaymentHandler) ListBalancePackages(c *gin.Context) {
+	page, pageSize := response.ParsePagination(c)
+	var planID int64
+	if raw := c.Query("plan_id"); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value <= 0 {
+			response.BadRequest(c, "Invalid plan_id")
+			return
+		}
+		planID = value
+	}
+	packages, total, err := h.paymentService.AdminListBalancePackages(c.Request.Context(), service.AdminBalancePackageListParams{
+		Page: page, PageSize: pageSize, Keyword: c.Query("keyword"), Status: c.Query("status"), PlanID: planID,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, packages, total, page, pageSize)
+}
+
+// ListUserBalancePackages returns all packages owned by one user.
+func (h *PaymentHandler) ListUserBalancePackages(c *gin.Context) {
+	userID, err := strconv.ParseInt(c.Query("user_id"), 10, 64)
+	if err != nil || userID <= 0 {
+		response.BadRequest(c, "Invalid user_id")
+		return
+	}
+	packages, err := h.paymentService.AdminListUserBalancePackages(c.Request.Context(), userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, packages)
+}
+
+func (h *PaymentHandler) GrantUserBalancePackage(c *gin.Context) {
+	var req service.AdminGrantBalancePackageRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	pkg, err := h.paymentService.AdminGrantBalancePackage(c.Request.Context(), getAdminIDFromContext(c), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Created(c, pkg)
+}
+
+func (h *PaymentHandler) ResetUserBalancePackageUsage(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.AdminResetBalancePackageUsageRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	pkg, err := h.paymentService.AdminResetBalancePackageUsage(c.Request.Context(), getAdminIDFromContext(c), id, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, pkg)
+}
+
+func (h *PaymentHandler) UpdateUserBalancePackageExpiry(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.AdminUpdateBalancePackageExpiryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	pkg, err := h.paymentService.AdminUpdateBalancePackageExpiry(c.Request.Context(), getAdminIDFromContext(c), id, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, pkg)
+}
+
+func (h *PaymentHandler) VoidUserBalancePackage(c *gin.Context) {
+	h.handleUserBalancePackageReasonAction(c, h.paymentService.AdminVoidBalancePackage)
+}
+
+func (h *PaymentHandler) RestoreUserBalancePackage(c *gin.Context) {
+	h.handleUserBalancePackageReasonAction(c, h.paymentService.AdminRestoreBalancePackage)
+}
+
+func (h *PaymentHandler) handleUserBalancePackageReasonAction(c *gin.Context, action func(context.Context, int64, int64, service.AdminBalancePackageReasonRequest) (*service.UserBalancePackage, error)) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.AdminBalancePackageReasonRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	pkg, err := action(c.Request.Context(), getAdminIDFromContext(c), id, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, pkg)
 }
 
 // --- Provider Instances ---

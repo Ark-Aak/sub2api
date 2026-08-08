@@ -33,6 +33,7 @@ type userRepository struct {
 }
 
 var _ service.RedeemUserAdjustmentRepository = (*userRepository)(nil)
+var _ service.BalancePackageBalanceLoader = (*userRepository)(nil)
 
 func NewUserRepository(client *dbent.Client, sqlDB *sql.DB) service.UserRepository {
 	return newUserRepositoryWithSQL(client, sqlDB)
@@ -159,6 +160,35 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, 
 		out.AllowedGroups = v
 	}
 	return out, nil
+}
+
+// GetAvailableBalancePackageAmount returns the amount that can be spent now,
+// after applying package expiry and rolling day/week/month limits. Packages
+// are intentionally independent from the user's permanent balance.
+func (r *userRepository) GetAvailableBalancePackageAmount(ctx context.Context, userID int64) (float64, error) {
+	var amount float64
+	err := scanSingleRow(ctx, r.sql, `
+			SELECT COALESCE(SUM(LEAST(
+				CASE WHEN p.daily_limit_usd IS NULL THEN 1e100::numeric
+					WHEN p.daily_window_start IS NULL OR p.daily_window_start + INTERVAL '24 hours' <= NOW() THEN p.daily_limit_usd
+					ELSE GREATEST(p.daily_limit_usd - p.daily_usage_usd, 0) END,
+				CASE WHEN p.weekly_limit_usd IS NULL THEN 1e100::numeric
+					WHEN p.weekly_window_start IS NULL OR p.weekly_window_start + INTERVAL '7 days' <= NOW() THEN p.weekly_limit_usd
+					ELSE GREATEST(p.weekly_limit_usd - p.weekly_usage_usd, 0) END,
+				CASE WHEN p.monthly_limit_usd IS NULL THEN 0
+					WHEN p.monthly_window_start IS NULL OR p.monthly_window_start + INTERVAL '30 days' <= NOW() THEN p.monthly_limit_usd
+				ELSE GREATEST(p.monthly_limit_usd - p.monthly_usage_usd, 0) END
+		)), 0)
+		FROM user_balance_packages p
+		WHERE p.user_id = $1
+				AND p.status = 'active'
+				AND p.starts_at <= NOW()
+				AND p.expires_at > NOW()
+		`, []any{userID}, &amount)
+	if err != nil {
+		return 0, fmt.Errorf("get available balance package amount: %w", err)
+	}
+	return amount, nil
 }
 
 func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*service.User, error) {

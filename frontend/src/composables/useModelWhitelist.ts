@@ -160,6 +160,15 @@ const xaiModels = [
   'grok-imagine-video-1.5'
 ]
 
+const novelaiModels = [
+  'nai-diffusion-4-5-full',
+  'nai-diffusion-4-5-curated',
+  'nai-diffusion-4-full',
+  'nai-diffusion-4-curated-preview',
+  'nai-diffusion-3',
+  'nai-diffusion-furry-3'
+]
+
 // Cohere
 const cohereModels = [
   'command-a-03-2025',
@@ -240,6 +249,7 @@ const allModelsList: string[] = [
   ...mistralModels,
   ...metaModels,
   ...xaiModels,
+  ...novelaiModels,
   ...cohereModels,
   ...yiModels,
   ...moonshotModels,
@@ -423,6 +433,7 @@ export function getModelsByPlatform(platform: string): string[] {
     case 'meta': return metaModels
     case 'xai':
     case 'grok': return xaiModels
+    case 'novelai': return novelaiModels
     case 'cohere': return cohereModels
     case 'yi': return yiModels
     case 'moonshot': return moonshotModels
@@ -441,6 +452,14 @@ export function getPresetMappingsByPlatform(platform: string) {
   if (platform === 'openai') return openaiPresetMappings
   if (platform === 'gemini') return geminiPresetMappings
   if (platform === 'grok' || platform === 'xai') return grokPresetMappings
+  if (platform === 'novelai') {
+    return novelaiModels.map(model => ({
+      label: model.replace('nai-diffusion-', 'NAI '),
+      from: model,
+      to: model,
+      color: 'bg-rose-100 text-rose-700 hover:bg-rose-200 dark:bg-rose-900/30 dark:text-rose-400'
+    }))
+  }
   if (platform === 'antigravity') return antigravityPresetMappings
   if (platform === 'bedrock') return bedrockPresetMappings
   return anthropicPresetMappings

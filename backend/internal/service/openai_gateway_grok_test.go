@@ -1759,6 +1759,271 @@ func TestForwardGrokResponsesRetriesInvalidEncryptedContentOnce(t *testing.T) {
 	require.False(t, hasTerminalStatus)
 }
 
+func TestForwardGrokResponsesRetriesInvalidCompactionBlobWithoutCacheIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := []byte(`{
+		"model":"grok",
+		"instructions":"Create a NovelAI prompt from the supplied request and image.",
+		"input":[{
+			"type":"message",
+			"role":"user",
+			"content":[
+				{"type":"input_text","text":"keep this prompt"},
+				{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="}
+			]
+		}],
+		"metadata":{"large_id":9007199254740993},
+		"stream":true
+	}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Set("api_key", &APIKey{ID: 4539})
+
+	account := &Account{
+		ID:          4539,
+		Name:        "grok-api-key",
+		Platform:    PlatformGrok,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 2,
+		Credentials: map[string]any{
+			"api_key":  "same-token",
+			"base_url": "https://api.x.ai/v1",
+		},
+	}
+	invalidCompactionBody := `{"code":"invalid-argument","error":"Could not decode the compaction blob. Ensure it is unmodified from the compact response."}`
+	upstreamBody := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","sequence_number":0,"delta":"ok"}`,
+		"",
+		`data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_cacheless","model":"grok-4.5","usage":{"input_tokens":5,"output_tokens":3}}}`,
+		"",
+	}, "\n")
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(invalidCompactionBody)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"Content-Type":   []string{"text/event-stream"},
+				"Xai-Request-Id": []string{"cacheless-second"},
+			},
+			Body: io.NopCloser(strings.NewReader(upstreamBody)),
+		},
+	}}
+	svc := &OpenAIGatewayService{httpUpstream: upstream}
+
+	result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", true, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, result.Stream)
+	require.Equal(t, "resp_cacheless", result.ResponseID)
+	require.Equal(t, "cacheless-second", result.RequestID)
+	require.Len(t, upstream.requests, 2)
+	require.Len(t, upstream.bodies, 2)
+
+	firstIdentity := gjson.GetBytes(upstream.bodies[0], "prompt_cache_key").String()
+	require.NotEmpty(t, firstIdentity)
+	require.Equal(t, firstIdentity, upstream.requests[0].Header.Get(grokConversationIDHeader))
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "prompt_cache_key").Exists())
+	require.Empty(t, upstream.requests[1].Header.Get(grokConversationIDHeader))
+	for i := range upstream.bodies {
+		require.True(t, gjson.GetBytes(upstream.bodies[i], "stream").Bool())
+		require.Equal(t, "keep this prompt", gjson.GetBytes(upstream.bodies[i], "input.0.content.0.text").String())
+		require.Equal(t, "data:image/png;base64,aGVsbG8=", gjson.GetBytes(upstream.bodies[i], "input.0.content.1.image_url").String())
+		require.Equal(t, "9007199254740993", gjson.GetBytes(upstream.bodies[i], "metadata.large_id").Raw)
+		require.Equal(t, "Bearer same-token", upstream.requests[i].Header.Get("Authorization"))
+	}
+}
+
+func TestForwardGrokResponsesInvalidCompactionBlobRetryFailurePassesThrough400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := []byte(`{"model":"grok","input":"keep this prompt","stream":false}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Set("api_key", &APIKey{ID: 4540})
+
+	account := &Account{
+		ID:          4540,
+		Name:        "grok-api-key",
+		Platform:    PlatformGrok,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "same-token", "base_url": "https://api.x.ai/v1"},
+	}
+	invalidCompactionBody := `{"code":"invalid-argument","error":"Could not decode the compaction blob. Ensure it is unmodified from the compact response."}`
+	newInvalidCompactionResponse := func(requestID string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header: http.Header{
+				"Content-Type":   []string{"application/json"},
+				"Xai-Request-Id": []string{requestID},
+			},
+			Body: io.NopCloser(strings.NewReader(invalidCompactionBody)),
+		}
+	}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newInvalidCompactionResponse("recoverable-first"),
+		newInvalidCompactionResponse("terminal-second"),
+	}}
+	svc := &OpenAIGatewayService{httpUpstream: upstream}
+
+	result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Len(t, upstream.requests, 2)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Equal(t, invalidCompactionBody, recorder.Body.String())
+	require.NotContains(t, recorder.Body.String(), "Upstream request failed")
+	require.True(t, IsResponseCommitted(c))
+	require.Equal(t, http.StatusBadRequest, c.GetInt(OpsUpstreamStatusCodeKey))
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "prompt_cache_key").Exists())
+	require.Empty(t, upstream.requests[1].Header.Get(grokConversationIDHeader))
+}
+
+func TestForwardGrokResponsesCompactionAndEncryptedRecoveryShareOneRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := []byte(`{
+		"model":"grok",
+		"input":[
+			{"type":"reasoning","encrypted_content":"client-reasoning"},
+			{"type":"message","role":"user","content":"hi"}
+		],
+		"stream":false
+	}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Set("api_key", &APIKey{ID: 4542})
+
+	account := &Account{
+		ID:          4542,
+		Name:        "grok-api-key",
+		Platform:    PlatformGrok,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "same-token", "base_url": "https://api.x.ai/v1"},
+	}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":"invalid-argument","error":"Could not decode the compaction blob."}`)),
+		},
+		{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":"invalid-argument","error":"Could not decrypt the provided encrypted_content."}`)),
+		},
+	}}
+	svc := &OpenAIGatewayService{httpUpstream: upstream}
+
+	result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Len(t, upstream.requests, 2)
+	require.Len(t, upstream.bodies, 2)
+	require.True(t, gjson.GetBytes(upstream.bodies[1], "input.0.encrypted_content").Exists())
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "prompt_cache_key").Exists())
+	require.Empty(t, upstream.requests[1].Header.Get(grokConversationIDHeader))
+}
+
+func TestForwardGrokResponsesInvalidCompactionBlobRecoveryDoesNotOvermatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	matchingError := `{"code":"invalid-argument","error":"Could not decode the compaction blob. Ensure it is unmodified from the compact response."}`
+	tests := []struct {
+		name         string
+		statusCode   int
+		requestBody  string
+		responseBody string
+		withAPIKey   bool
+	}{
+		{
+			name:         "different status",
+			statusCode:   http.StatusUnprocessableEntity,
+			requestBody:  `{"model":"grok","input":"hi","stream":false}`,
+			responseBody: matchingError,
+			withAPIKey:   true,
+		},
+		{
+			name:         "different code",
+			statusCode:   http.StatusBadRequest,
+			requestBody:  `{"model":"grok","input":"hi","stream":false}`,
+			responseBody: `{"code":"bad-request","error":"Could not decode the compaction blob."}`,
+			withAPIKey:   true,
+		},
+		{
+			name:         "different message",
+			statusCode:   http.StatusBadRequest,
+			requestBody:  `{"model":"grok","input":"hi","stream":false}`,
+			responseBody: `{"code":"invalid-argument","error":"Could not decode another server-side value."}`,
+			withAPIKey:   true,
+		},
+		{
+			name:         "client supplied compaction input",
+			statusCode:   http.StatusBadRequest,
+			requestBody:  `{"model":"grok","input":[{"type":"compaction","encrypted_content":"client-blob"},{"type":"message","role":"user","content":"hi"}],"stream":false}`,
+			responseBody: matchingError,
+			withAPIKey:   true,
+		},
+		{
+			name:         "empty cache identity",
+			statusCode:   http.StatusBadRequest,
+			requestBody:  `{"model":"grok","input":"hi","stream":false}`,
+			responseBody: matchingError,
+			withAPIKey:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			body := []byte(tt.requestBody)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			if tt.withAPIKey {
+				c.Set("api_key", &APIKey{ID: 4541})
+			}
+
+			account := &Account{
+				ID:          4541,
+				Name:        "grok-api-key",
+				Platform:    PlatformGrok,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Concurrency: 1,
+				Credentials: map[string]any{"api_key": "token", "base_url": "https://api.x.ai/v1"},
+			}
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{{
+				StatusCode: tt.statusCode,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tt.responseBody)),
+			}}}
+			svc := &OpenAIGatewayService{httpUpstream: upstream}
+
+			result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
+			require.Nil(t, result)
+			require.Error(t, err)
+			require.Len(t, upstream.requests, 1)
+			require.Len(t, upstream.bodies, 1)
+		})
+	}
+}
+
 func TestForwardGrokResponsesInvalidEncryptedContentRecoveryDoesNotOvermatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -2610,6 +2875,49 @@ func TestHandleGrokAccountUpstreamError429SetsRateLimitedFromRetryAfter(t *testi
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
 	require.WithinDuration(t, before.Add(45*time.Second), repo.lastRateLimitResetAt, time.Second)
 	require.Zero(t, repo.tempUnschedCalls)
+}
+
+func TestHandleGrokAccountUpstreamError429SkipsPoolModeLocalLimit(t *testing.T) {
+	account := &Account{
+		ID:       613,
+		Platform: PlatformGrok,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"pool_mode": true,
+		},
+	}
+	repo := &grokQuotaAccountRepo{}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+
+	svc.handleGrokAccountUpstreamError(
+		context.Background(),
+		account,
+		http.StatusTooManyRequests,
+		http.Header{"Retry-After": []string{"199113"}},
+		nil,
+	)
+
+	require.Equal(t, 1, repo.updateCalls, "quota observations should remain visible to administrators")
+	require.Zero(t, repo.rateLimitedCalls)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	require.Nil(t, account.RateLimitedAt)
+	require.Nil(t, account.RateLimitResetAt)
+}
+
+func TestPersistGrokRateLimitSkipsPoolMode(t *testing.T) {
+	account := &Account{
+		ID:       614,
+		Platform: PlatformGrok,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"pool_mode": true,
+		},
+	}
+	repo := &grokQuotaAccountRepo{}
+
+	persistGrokRateLimit(context.Background(), repo, account, time.Now().Add(time.Hour))
+
+	require.Zero(t, repo.rateLimitedCalls)
 }
 
 func TestHandleGrokAccountUpstreamError402RecoversAfterCooldownExpiry(t *testing.T) {

@@ -385,6 +385,34 @@ func (_c *GroupCreate) SetNillableImagePrice4k(v *float64) *GroupCreate {
 	return _c
 }
 
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (_c *GroupCreate) SetNovelaiPricePerAnlas(v float64) *GroupCreate {
+	_c.mutation.SetNovelaiPricePerAnlas(v)
+	return _c
+}
+
+// SetNillableNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableNovelaiPricePerAnlas(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetNovelaiPricePerAnlas(*v)
+	}
+	return _c
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (_c *GroupCreate) SetNovelaiBaseFee(v float64) *GroupCreate {
+	_c.mutation.SetNovelaiBaseFee(v)
+	return _c
+}
+
+// SetNillableNovelaiBaseFee sets the "novelai_base_fee" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableNovelaiBaseFee(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetNovelaiBaseFee(*v)
+	}
+	return _c
+}
+
 // SetBatchImageDiscountMultiplier sets the "batch_image_discount_multiplier" field.
 func (_c *GroupCreate) SetBatchImageDiscountMultiplier(v float64) *GroupCreate {
 	_c.mutation.SetBatchImageDiscountMultiplier(v)
@@ -922,6 +950,14 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultImageRateMultiplier
 		_c.mutation.SetImageRateMultiplier(v)
 	}
+	if _, ok := _c.mutation.NovelaiPricePerAnlas(); !ok {
+		v := group.DefaultNovelaiPricePerAnlas
+		_c.mutation.SetNovelaiPricePerAnlas(v)
+	}
+	if _, ok := _c.mutation.NovelaiBaseFee(); !ok {
+		v := group.DefaultNovelaiBaseFee
+		_c.mutation.SetNovelaiBaseFee(v)
+	}
 	if _, ok := _c.mutation.BatchImageDiscountMultiplier(); !ok {
 		v := group.DefaultBatchImageDiscountMultiplier
 		_c.mutation.SetBatchImageDiscountMultiplier(v)
@@ -1088,6 +1124,12 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ImageRateMultiplier(); !ok {
 		return &ValidationError{Name: "image_rate_multiplier", err: errors.New(`ent: missing required field "Group.image_rate_multiplier"`)}
+	}
+	if _, ok := _c.mutation.NovelaiPricePerAnlas(); !ok {
+		return &ValidationError{Name: "novelai_price_per_anlas", err: errors.New(`ent: missing required field "Group.novelai_price_per_anlas"`)}
+	}
+	if _, ok := _c.mutation.NovelaiBaseFee(); !ok {
+		return &ValidationError{Name: "novelai_base_fee", err: errors.New(`ent: missing required field "Group.novelai_base_fee"`)}
 	}
 	if _, ok := _c.mutation.BatchImageDiscountMultiplier(); !ok {
 		return &ValidationError{Name: "batch_image_discount_multiplier", err: errors.New(`ent: missing required field "Group.batch_image_discount_multiplier"`)}
@@ -1286,6 +1328,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ImagePrice4k(); ok {
 		_spec.SetField(group.FieldImagePrice4k, field.TypeFloat64, value)
 		_node.ImagePrice4k = &value
+	}
+	if value, ok := _c.mutation.NovelaiPricePerAnlas(); ok {
+		_spec.SetField(group.FieldNovelaiPricePerAnlas, field.TypeFloat64, value)
+		_node.NovelaiPricePerAnlas = value
+	}
+	if value, ok := _c.mutation.NovelaiBaseFee(); ok {
+		_spec.SetField(group.FieldNovelaiBaseFee, field.TypeFloat64, value)
+		_node.NovelaiBaseFee = value
 	}
 	if value, ok := _c.mutation.BatchImageDiscountMultiplier(); ok {
 		_spec.SetField(group.FieldBatchImageDiscountMultiplier, field.TypeFloat64, value)
@@ -1940,6 +1990,42 @@ func (u *GroupUpsert) AddImagePrice4k(v float64) *GroupUpsert {
 // ClearImagePrice4k clears the value of the "image_price_4k" field.
 func (u *GroupUpsert) ClearImagePrice4k() *GroupUpsert {
 	u.SetNull(group.FieldImagePrice4k)
+	return u
+}
+
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (u *GroupUpsert) SetNovelaiPricePerAnlas(v float64) *GroupUpsert {
+	u.Set(group.FieldNovelaiPricePerAnlas, v)
+	return u
+}
+
+// UpdateNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateNovelaiPricePerAnlas() *GroupUpsert {
+	u.SetExcluded(group.FieldNovelaiPricePerAnlas)
+	return u
+}
+
+// AddNovelaiPricePerAnlas adds v to the "novelai_price_per_anlas" field.
+func (u *GroupUpsert) AddNovelaiPricePerAnlas(v float64) *GroupUpsert {
+	u.Add(group.FieldNovelaiPricePerAnlas, v)
+	return u
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (u *GroupUpsert) SetNovelaiBaseFee(v float64) *GroupUpsert {
+	u.Set(group.FieldNovelaiBaseFee, v)
+	return u
+}
+
+// UpdateNovelaiBaseFee sets the "novelai_base_fee" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateNovelaiBaseFee() *GroupUpsert {
+	u.SetExcluded(group.FieldNovelaiBaseFee)
+	return u
+}
+
+// AddNovelaiBaseFee adds v to the "novelai_base_fee" field.
+func (u *GroupUpsert) AddNovelaiBaseFee(v float64) *GroupUpsert {
+	u.Add(group.FieldNovelaiBaseFee, v)
 	return u
 }
 
@@ -2870,6 +2956,48 @@ func (u *GroupUpsertOne) UpdateImagePrice4k() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearImagePrice4k() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearImagePrice4k()
+	})
+}
+
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (u *GroupUpsertOne) SetNovelaiPricePerAnlas(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetNovelaiPricePerAnlas(v)
+	})
+}
+
+// AddNovelaiPricePerAnlas adds v to the "novelai_price_per_anlas" field.
+func (u *GroupUpsertOne) AddNovelaiPricePerAnlas(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddNovelaiPricePerAnlas(v)
+	})
+}
+
+// UpdateNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateNovelaiPricePerAnlas() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateNovelaiPricePerAnlas()
+	})
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (u *GroupUpsertOne) SetNovelaiBaseFee(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetNovelaiBaseFee(v)
+	})
+}
+
+// AddNovelaiBaseFee adds v to the "novelai_base_fee" field.
+func (u *GroupUpsertOne) AddNovelaiBaseFee(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddNovelaiBaseFee(v)
+	})
+}
+
+// UpdateNovelaiBaseFee sets the "novelai_base_fee" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateNovelaiBaseFee() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateNovelaiBaseFee()
 	})
 }
 
@@ -4036,6 +4164,48 @@ func (u *GroupUpsertBulk) UpdateImagePrice4k() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearImagePrice4k() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearImagePrice4k()
+	})
+}
+
+// SetNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field.
+func (u *GroupUpsertBulk) SetNovelaiPricePerAnlas(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetNovelaiPricePerAnlas(v)
+	})
+}
+
+// AddNovelaiPricePerAnlas adds v to the "novelai_price_per_anlas" field.
+func (u *GroupUpsertBulk) AddNovelaiPricePerAnlas(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddNovelaiPricePerAnlas(v)
+	})
+}
+
+// UpdateNovelaiPricePerAnlas sets the "novelai_price_per_anlas" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateNovelaiPricePerAnlas() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateNovelaiPricePerAnlas()
+	})
+}
+
+// SetNovelaiBaseFee sets the "novelai_base_fee" field.
+func (u *GroupUpsertBulk) SetNovelaiBaseFee(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetNovelaiBaseFee(v)
+	})
+}
+
+// AddNovelaiBaseFee adds v to the "novelai_base_fee" field.
+func (u *GroupUpsertBulk) AddNovelaiBaseFee(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddNovelaiBaseFee(v)
+	})
+}
+
+// UpdateNovelaiBaseFee sets the "novelai_base_fee" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateNovelaiBaseFee() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateNovelaiBaseFee()
 	})
 }
 

@@ -47,7 +47,6 @@ function createPublicSettings(overrides: Partial<PublicSettings> = {}): PublicSe
     github_oauth_enabled: false,
     google_oauth_enabled: false,
     backend_mode_enabled: false,
-    version: '1.0.0',
     balance_low_notify_enabled: false,
     account_quota_notify_enabled: false,
     balance_low_notify_threshold: 0,
@@ -61,11 +60,6 @@ function createPublicSettings(overrides: Partial<PublicSettings> = {}): PublicSe
     ...overrides,
   }
 }
-
-// Mock API 模块
-vi.mock('@/api/admin/system', () => ({
-  checkUpdates: vi.fn(),
-}))
 
 vi.mock('@/api/auth', () => ({
   getPublicSettings: vi.fn(),
@@ -397,7 +391,6 @@ describe('useAppStore', () => {
       windowAny.__APP_CONFIG__ = {
         site_name: 'TestSite',
         site_logo: '/logo.png',
-        version: '1.0.0',
         contact_info: 'test@test.com',
         api_base_url: 'https://api.test.com',
         doc_url: 'https://docs.test.com',
@@ -409,7 +402,6 @@ describe('useAppStore', () => {
       expect(result).toBe(true)
       expect(store.siteName).toBe('TestSite')
       expect(store.siteLogo).toBe('/logo.png')
-      expect(store.siteVersion).toBe('1.0.0')
       expect(store.publicSettingsLoaded).toBe(true)
     })
 
@@ -460,8 +452,7 @@ describe('useAppStore', () => {
         custom_menu_items: [],
         custom_endpoints: [],
         linuxdo_oauth_enabled: false,
-        backend_mode_enabled: false,
-        version: '1.0.0'
+        backend_mode_enabled: false
       })
 
       const store = useAppStore()

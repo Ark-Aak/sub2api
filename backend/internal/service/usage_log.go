@@ -1,15 +1,44 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 )
 
+type usageSourceContextKey struct{}
+
 const (
 	BillingTypeBalance      int8 = 0 // 钱包余额
 	BillingTypeSubscription int8 = 1 // 订阅套餐
 )
+
+const (
+	UsageSourceAPI         = "api"
+	UsageSourceOnlineImage = "online_image"
+)
+
+func NormalizeUsageSource(source string) string {
+	if strings.EqualFold(strings.TrimSpace(source), UsageSourceOnlineImage) {
+		return UsageSourceOnlineImage
+	}
+	return UsageSourceAPI
+}
+
+func WithUsageSource(ctx context.Context, source string) context.Context {
+	return context.WithValue(ctx, usageSourceContextKey{}, NormalizeUsageSource(source))
+}
+
+func UsageSourceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return UsageSourceAPI
+	}
+	if source, ok := ctx.Value(usageSourceContextKey{}).(string); ok {
+		return NormalizeUsageSource(source)
+	}
+	return UsageSourceAPI
+}
 
 type RequestType int16
 
@@ -163,6 +192,7 @@ type UsageLog struct {
 	AccountStatsCost *float64
 
 	BillingType  int8
+	UsageSource  string
 	RequestType  RequestType
 	Stream       bool
 	OpenAIWSMode bool

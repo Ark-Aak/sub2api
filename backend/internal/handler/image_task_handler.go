@@ -217,6 +217,10 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 		h.openAI.GrokImages(c)
 		return
 	}
+	if platform == service.PlatformNovelAI {
+		h.openAI.NovelAIImages(c)
+		return
+	}
 	h.openAI.Images(c)
 }
 

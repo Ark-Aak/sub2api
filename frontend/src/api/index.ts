@@ -17,6 +17,14 @@ export { redeemAPI, type RedeemHistoryItem } from './redeem'
 export { paymentAPI } from './payment'
 export { userGroupsAPI } from './groups'
 export { userChannelsAPI } from './channels'
+export { onlineImagesAPI } from './onlineImages'
+export type {
+  OnlineImageGenerationRequest,
+  OnlineImageGenerationResponse,
+  OnlineImageModel,
+  OnlineImagePlatform,
+  OnlineImageResult,
+} from './onlineImages'
 export * as batchImageAPI from './batchImage'
 export { totpAPI } from './totp'
 export { passkeyAPI, type PasskeyCredentialSummary } from './passkey'

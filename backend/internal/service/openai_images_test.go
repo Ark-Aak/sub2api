@@ -106,6 +106,20 @@ func TestOpenAIImagesRequestModerationBody_JSONEditIncludesInputImageURLs(t *tes
 	require.Equal(t, []string{"https://example.com/source.png", "https://example.com/mask.png"}, input.Images)
 }
 
+func TestOpenAIImagesRequestModerationBody_IncludesNovelAICharacterPrompts(t *testing.T) {
+	parsed := &OpenAIImagesRequest{
+		Prompt: "2 characters, outdoors",
+		NovelAI: &NovelAIImageOptions{Characters: []NovelAICharacterPrompt{
+			{Gender: "girl", Prompt: "purple hair, red dress", NegativePrompt: "blonde hair"},
+			{Gender: "boy", Prompt: "black jacket"},
+		}},
+	}
+
+	input := ExtractContentModerationInput(ContentModerationProtocolOpenAIImages, parsed.ModerationBody())
+
+	require.Equal(t, "2 characters, outdoors purple hair, red dress black jacket", input.Text)
+}
+
 func TestOpenAIImagesRequestModerationBody_MultipartEditIncludesUploadsInMemory(t *testing.T) {
 	parsed := &OpenAIImagesRequest{
 		Endpoint: openAIImagesEditsEndpoint,

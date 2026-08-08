@@ -217,6 +217,12 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 			return EndpointGeminiModels
 		}
 		return EndpointMessages
+
+	case service.PlatformNovelAI:
+		if inbound == EndpointImagesGenerations {
+			return "/ai/generate-image"
+		}
+		return inbound
 	}
 
 	// Unknown platform — fall back to inbound.

@@ -1,34 +1,39 @@
 <template>
-  <div class="space-y-5">
-    <!-- 页头(独立形态下展示标题;后台形态 AppHeader 已有页面标题) -->
-    <div v-if="!embedded">
-      <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
-      <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t('modelPlaza.description') }}</p>
-    </div>
+  <div class="space-y-4">
+    <!-- 独立页面需要自己的页头；内嵌页面由 AppHeader 提供标题。 -->
+    <header v-if="!embedded" class="flex flex-col gap-3 border-b border-primary-100 pb-5 dark:border-dark-700 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <h1 class="text-2xl font-semibold text-gray-950 dark:text-white">{{ t('modelPlaza.title') }}</h1>
+        <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('modelPlaza.description') }}</p>
+      </div>
+      <p v-if="response" class="text-xs font-medium text-gray-500 dark:text-dark-400">
+        {{ t('modelPlaza.overview', { platforms: platforms.length, groups: totalGroups, models: totalModels }) }}
+      </p>
+    </header>
 
     <!-- 全局价格说明(管理员配置,Markdown) -->
     <div
       v-if="descriptionHtml"
-      class="plaza-description rounded-2xl border border-gray-100 bg-white px-5 py-4 text-sm shadow-card dark:border-dark-700/50 dark:bg-dark-800/50"
+      class="plaza-description rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm shadow-sm dark:border-dark-700 dark:bg-dark-900"
       v-html="descriptionHtml"
     ></div>
 
     <!-- 未登录提示 -->
     <p
       v-if="!isAuthenticated"
-      class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500"
+      class="flex items-center gap-1.5 rounded-lg border border-primary-100 bg-primary-50/40 px-3 py-2 text-xs text-gray-500 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-400"
     >
       <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5" />
       {{ t('modelPlaza.anonymousHint') }}
     </p>
 
     <!-- 加载/错误/空 -->
-    <div v-if="loading" class="flex min-h-[240px] items-center justify-center">
-      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 dark:border-primary-400/25 dark:border-t-primary-400"></div>
+    <div v-if="loading" class="flex min-h-[260px] items-center justify-center rounded-lg border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900">
+      <div class="h-7 w-7 animate-spin rounded-full border-2 border-primary-600/20 border-t-primary-600 dark:border-primary-400/20 dark:border-t-primary-400"></div>
     </div>
     <div
       v-else-if="error"
-      class="rounded-2xl border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+      class="rounded-lg border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
     >
       {{ t('modelPlaza.loadFailed') }}
     </div>
@@ -42,21 +47,57 @@
         :group-id="selectedGroupId"
         :rate="selectedRate"
         :search="searchQuery"
+        :result-groups="filteredGroups.length"
+        :result-models="filteredModelCount"
         @update:platform="selectedPlatform = $event"
         @update:group-id="selectedGroupId = $event"
         @update:rate="selectedRate = $event"
         @update:search="searchQuery = $event"
+        @reset="resetFilters"
       />
 
-      <!-- 分组分节的模型清单(默认按生效倍率升序) -->
-      <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" />
+      <!-- 分组目录 + 模型价格工作区。目录只负责页内定位，不改变筛选语义。 -->
+      <div v-if="filteredGroups.length > 0" class="grid items-start gap-4 xl:grid-cols-[220px_minmax(0,1fr)]">
+        <aside class="min-w-0 rounded-lg border border-primary-100 bg-primary-50/30 p-2 shadow-sm dark:border-dark-700 dark:bg-dark-900 xl:sticky xl:top-20">
+          <div class="flex items-center justify-between px-2 py-1.5">
+            <h2 class="text-xs font-semibold text-gray-700 dark:text-gray-200">{{ t('modelPlaza.directory') }}</h2>
+            <span class="text-[11px] tabular-nums text-gray-400 dark:text-dark-500">{{ filteredGroups.length }}</span>
+          </div>
+          <nav class="flex gap-1.5 overflow-x-auto pb-1 xl:max-h-[calc(100vh-9rem)] xl:flex-col xl:overflow-y-auto xl:pb-0" :aria-label="t('modelPlaza.directory')">
+            <button
+              v-for="g in filteredGroups"
+              :key="`directory-${g.id}`"
+              type="button"
+              class="flex min-w-[176px] items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-gray-100 dark:hover:bg-dark-800 xl:min-w-0"
+              @click="scrollToGroup(g.id)"
+            >
+              <PlatformIcon :platform="g.platform as GroupPlatform" size="sm" class="shrink-0" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-xs font-medium text-gray-800 dark:text-gray-100">{{ g.name }}</span>
+                <span class="mt-0.5 block text-[11px] text-gray-400 dark:text-dark-500">
+                  {{ t('modelPlaza.modelCount', { count: g.models.length }) }}
+                </span>
+              </span>
+              <span class="shrink-0 font-mono text-[11px] font-medium text-gray-500 dark:text-dark-400">{{ effectiveRate(g) }}x</span>
+            </button>
+          </nav>
+        </aside>
+
+        <div class="min-w-0 space-y-4">
+          <PlazaGroupSection
+            v-for="g in filteredGroups"
+            :id="`plaza-group-${g.id}`"
+            :key="g.id"
+            :group="g"
+            class="scroll-mt-20"
+          />
+        </div>
       </div>
       <div
         v-else
-        class="rounded-2xl border border-dashed border-gray-300 px-5 py-12 text-center text-sm text-gray-500 dark:border-dark-600 dark:text-dark-400"
+        class="rounded-lg border border-dashed border-gray-300 bg-white px-5 py-12 text-center text-sm text-gray-500 dark:border-dark-600 dark:bg-dark-900 dark:text-dark-400"
       >
-        {{ searchActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
+        {{ filterActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
       </div>
     </template>
   </div>
@@ -68,9 +109,11 @@ import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import Icon from '@/components/icons/Icon.vue'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
+import type { GroupPlatform } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
@@ -90,7 +133,13 @@ const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
 
-const searchActive = computed(() => searchQuery.value.trim() !== '')
+const filterActive = computed(
+  () =>
+    searchQuery.value.trim() !== '' ||
+    selectedPlatform.value !== 'all' ||
+    selectedGroupId.value !== 'all' ||
+    selectedRate.value !== 'all'
+)
 
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()
@@ -107,12 +156,25 @@ const platforms = computed(() =>
   [...new Set((props.response?.groups ?? []).map((g) => g.platform).filter(Boolean))].sort()
 )
 
+const totalGroups = computed(() => props.response?.groups.length ?? 0)
+const totalModels = computed(() =>
+  (props.response?.groups ?? []).reduce((count, group) => count + group.models.length, 0)
+)
+
 const groupOptions = computed(() =>
   (props.response?.groups ?? []).map((g) => ({
     id: g.id,
     name: g.name,
-    platform: g.platform,
-    rate: effectiveRate(g)
+    description: g.description,
+    platform: g.platform as GroupPlatform,
+    rate: effectiveRate(g),
+    rateMultiplier: g.rate_multiplier,
+    userRateMultiplier: g.user_rate_multiplier ?? null,
+    subscriptionType: g.subscription_type as 'standard' | 'subscription',
+    peakRateEnabled: g.peak_rate_enabled,
+    peakStart: g.peak_start,
+    peakEnd: g.peak_end,
+    peakRateMultiplier: g.peak_rate_multiplier
   }))
 )
 
@@ -151,6 +213,21 @@ const filteredGroups = computed(() => {
     (a, b) => effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
   )
 })
+
+const filteredModelCount = computed(() =>
+  filteredGroups.value.reduce((count, group) => count + group.models.length, 0)
+)
+
+function resetFilters(): void {
+  selectedPlatform.value = 'all'
+  selectedGroupId.value = 'all'
+  selectedRate.value = 'all'
+  searchQuery.value = ''
+}
+
+function scrollToGroup(id: number): void {
+  document.getElementById(`plaza-group-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 </script>
 
 <style scoped>

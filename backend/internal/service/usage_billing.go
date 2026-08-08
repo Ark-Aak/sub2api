@@ -114,7 +114,10 @@ type AccountQuotaState struct {
 type UsageBillingApplyResult struct {
 	Applied              bool
 	APIKeyQuotaExhausted bool
-	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)
+	NewBalance           *float64           // post-deduction total spendable balance (packages + permanent)
+	NewPermanentBalance  *float64           // post-deduction permanent balance
+	PackageCost          float64            // amount allocated to balance packages
+	PermanentBalanceCost float64            // amount allocated to permanent balance
 	BalanceOverdrafted   bool               // true when the sufficient-balance guard missed and debt was still recorded
 	QuotaState           *AccountQuotaState // post-increment quota state (nil = no quota increment)
 }

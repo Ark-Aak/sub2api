@@ -18,6 +18,7 @@ func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
 		Amount:      100,
 		PayAmount:   108,
 		FeeRate:     8,
+		FeeMode:     service.RechargeFeeModeDivisor,
 		OutTradeNo:  "sub2_202606250001",
 		PaymentType: "stripe",
 		OrderType:   "subscription",
@@ -37,6 +38,9 @@ func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
 	}
 	if got.Currency != "USD" {
 		t.Fatalf("expected currency USD, got %q", got.Currency)
+	}
+	if got.FeeMode != service.RechargeFeeModeDivisor {
+		t.Fatalf("expected divisor fee mode, got %q", got.FeeMode)
 	}
 
 	body, err := json.Marshal(got)

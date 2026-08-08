@@ -23,6 +23,7 @@ const (
 	PlatformGemini      = "gemini"
 	PlatformAntigravity = "antigravity"
 	PlatformGrok        = "grok"
+	PlatformNovelAI     = "novelai"
 	PlatformComposite   = "composite"
 )
 

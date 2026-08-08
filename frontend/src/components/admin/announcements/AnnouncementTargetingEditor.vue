@@ -101,15 +101,7 @@
                 />
               </div>
 
-              <div v-if="cond.type === 'subscription'" class="flex-1">
-                <label class="input-label">{{ t('admin.announcements.form.selectPackages') }}</label>
-                <GroupSelector
-                  v-model="subscriptionSelections[groupIndex][condIndex]"
-                  :groups="groups"
-                />
-              </div>
-
-              <div v-else class="flex flex-1 flex-col gap-3 sm:flex-row">
+              <div class="flex flex-1 flex-col gap-3 sm:flex-row">
                 <div class="w-full sm:w-44">
                   <label class="input-label">{{ t('admin.announcements.form.operator') }}</label>
                   <Select
@@ -165,10 +157,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
-  AdminGroup,
   AnnouncementTargeting,
   AnnouncementCondition,
   AnnouncementConditionGroup,
@@ -177,14 +168,12 @@ import type {
 } from '@/types'
 
 import Select from '@/components/common/Select.vue'
-import GroupSelector from '@/components/common/GroupSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 
 const props = defineProps<{
   modelValue: AnnouncementTargeting
-  groups: AdminGroup[]
 }>()
 
 const emit = defineEmits<{
@@ -197,7 +186,6 @@ type Mode = 'all' | 'custom'
 const mode = computed<Mode>(() => (anyOf.value.length === 0 ? 'all' : 'custom'))
 
 const conditionTypeOptions = computed(() => [
-  { value: 'subscription', label: t('admin.announcements.form.conditionSubscription') },
   { value: 'balance', label: t('admin.announcements.form.conditionBalance') }
 ])
 
@@ -215,15 +203,7 @@ function setMode(next: Mode) {
     return
   }
   if (anyOf.value.length === 0) {
-    emit('update:modelValue', { any_of: [{ all_of: [defaultSubscriptionCondition()] }] })
-  }
-}
-
-function defaultSubscriptionCondition(): AnnouncementCondition {
-  return {
-    type: 'subscription' as AnnouncementConditionType,
-    operator: 'in' as AnnouncementOperator,
-    group_ids: []
+    emit('update:modelValue', { any_of: [{ all_of: [defaultBalanceCondition()] }] })
   }
 }
 
@@ -249,7 +229,7 @@ function updateTargeting(mutator: (draft: TargetingDraft) => void) {
 function addOrGroup() {
   updateTargeting((draft) => {
     if (draft.any_of.length >= 50) return
-    draft.any_of.push({ all_of: [defaultSubscriptionCondition()] })
+    draft.any_of.push({ all_of: [defaultBalanceCondition()] })
   })
 }
 
@@ -264,7 +244,7 @@ function addAndCondition(groupIndex: number) {
     const group = draft.any_of[groupIndex]
     if (!group.all_of) group.all_of = []
     if (group.all_of.length >= 50) return
-    group.all_of.push(defaultSubscriptionCondition())
+    group.all_of.push(defaultBalanceCondition())
   })
 }
 
@@ -276,16 +256,12 @@ function removeAndCondition(groupIndex: number, condIndex: number) {
   })
 }
 
-function setConditionType(groupIndex: number, condIndex: number, nextType: AnnouncementConditionType) {
+function setConditionType(groupIndex: number, condIndex: number, _nextType: AnnouncementConditionType) {
   updateTargeting((draft) => {
     const group = draft.any_of[groupIndex]
     if (!group?.all_of) return
 
-    if (nextType === 'subscription') {
-      group.all_of[condIndex] = defaultSubscriptionCondition()
-    } else {
-      group.all_of[condIndex] = defaultBalanceCondition()
-    }
+    group.all_of[condIndex] = defaultBalanceCondition()
   })
 }
 
@@ -314,75 +290,6 @@ function setBalanceValue(groupIndex: number, condIndex: number, raw: string) {
   })
 }
 
-// We keep group_ids selection in a parallel reactive map because GroupSelector is numeric list.
-// Then we mirror it back to targeting.group_ids via a watcher.
-const subscriptionSelections = reactive<Record<number, Record<number, number[]>>>({})
-
-function ensureSelectionPath(groupIndex: number, condIndex: number) {
-  if (!subscriptionSelections[groupIndex]) subscriptionSelections[groupIndex] = {}
-  if (!subscriptionSelections[groupIndex][condIndex]) subscriptionSelections[groupIndex][condIndex] = []
-}
-
-// Sync from modelValue to subscriptionSelections (one-way: model -> local state)
-watch(
-  () => props.modelValue,
-  (v) => {
-    const groups = v?.any_of ?? []
-    for (let gi = 0; gi < groups.length; gi++) {
-      const allOf = groups[gi]?.all_of ?? []
-      for (let ci = 0; ci < allOf.length; ci++) {
-        const c = allOf[ci]
-        if (c?.type === 'subscription') {
-          ensureSelectionPath(gi, ci)
-          // Only update if different to avoid triggering unnecessary updates
-          const newIds = (c.group_ids ?? []).slice()
-          const currentIds = subscriptionSelections[gi]?.[ci] ?? []
-          if (JSON.stringify(newIds.sort()) !== JSON.stringify(currentIds.sort())) {
-            subscriptionSelections[gi][ci] = newIds
-          }
-        }
-      }
-    }
-  },
-  { immediate: true }
-)
-
-// Sync from subscriptionSelections to modelValue (one-way: local state -> model)
-// Use a debounced approach to avoid infinite loops
-let syncTimeout: ReturnType<typeof setTimeout> | null = null
-watch(
-  () => subscriptionSelections,
-  () => {
-    // Debounce the sync to avoid rapid fire updates
-    if (syncTimeout) clearTimeout(syncTimeout)
-
-    syncTimeout = setTimeout(() => {
-      // Build the new targeting state
-      const newTargeting: TargetingDraft = JSON.parse(JSON.stringify(props.modelValue ?? { any_of: [] }))
-      if (!newTargeting.any_of) newTargeting.any_of = []
-
-      const groups = newTargeting.any_of ?? []
-      for (let gi = 0; gi < groups.length; gi++) {
-        const allOf = groups[gi]?.all_of ?? []
-        for (let ci = 0; ci < allOf.length; ci++) {
-          const c = allOf[ci]
-          if (c?.type === 'subscription') {
-            ensureSelectionPath(gi, ci)
-            c.operator = 'in' as AnnouncementOperator
-            c.group_ids = (subscriptionSelections[gi]?.[ci] ?? []).slice()
-          }
-        }
-      }
-
-      // Only emit if there's an actual change (deep comparison)
-      if (JSON.stringify(props.modelValue) !== JSON.stringify(newTargeting)) {
-        emit('update:modelValue', newTargeting)
-      }
-    }, 0)
-  },
-  { deep: true }
-)
-
 const validationError = computed(() => {
   if (mode.value !== 'custom') return ''
 
@@ -395,12 +302,6 @@ const validationError = computed(() => {
     const allOf = g?.all_of ?? []
     if (allOf.length === 0) return t('admin.announcements.form.addAndCondition')
     if (allOf.length > 50) return 'all_of > 50'
-
-    for (const c of allOf) {
-      if (c.type === 'subscription') {
-        if (!c.group_ids || c.group_ids.length === 0) return t('admin.announcements.form.selectPackages')
-      }
-    }
   }
 
   return ''

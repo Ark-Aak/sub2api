@@ -9,6 +9,7 @@ type APIKeyAuthSnapshot struct {
 	UserID      int64                    `json:"user_id"`
 	GroupID     *int64                   `json:"group_id,omitempty"`
 	Name        string                   `json:"name"`
+	Purpose     string                   `json:"purpose"`
 	Status      string                   `json:"status"`
 	IPWhitelist []string                 `json:"ip_whitelist,omitempty"`
 	IPBlacklist []string                 `json:"ip_blacklist,omitempty"`
@@ -73,6 +74,8 @@ type APIKeyAuthGroupSnapshot struct {
 	ImagePrice1K                    *float64 `json:"image_price_1k,omitempty"`
 	ImagePrice2K                    *float64 `json:"image_price_2k,omitempty"`
 	ImagePrice4K                    *float64 `json:"image_price_4k,omitempty"`
+	NovelAIPricePerAnlas            float64  `json:"novelai_price_per_anlas"`
+	NovelAIBaseFee                  float64  `json:"novelai_base_fee"`
 	VideoRateIndependent            bool     `json:"video_rate_independent"`
 	VideoRateMultiplier             float64  `json:"video_rate_multiplier"`
 	VideoPrice480P                  *float64 `json:"video_price_480p,omitempty"`

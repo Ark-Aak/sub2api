@@ -118,9 +118,8 @@ func TestAdminService_CreateUser_CreateError(t *testing.T) {
 	require.Empty(t, repo.created)
 }
 
-func TestAdminService_CreateUser_AssignsDefaultSubscriptions(t *testing.T) {
+func TestAdminService_CreateUser_IgnoresLegacyDefaultSubscriptions(t *testing.T) {
 	repo := &userRepoStub{nextID: 21}
-	assigner := &defaultSubscriptionAssignerStub{}
 	cfg := &config.Config{
 		Default: config.DefaultConfig{
 			UserBalance:     0,
@@ -131,9 +130,8 @@ func TestAdminService_CreateUser_AssignsDefaultSubscriptions(t *testing.T) {
 		SettingKeyDefaultSubscriptions: `[{"group_id":5,"validity_days":30}]`,
 	}}, cfg)
 	svc := &adminServiceImpl{
-		userRepo:           repo,
-		settingService:     settingService,
-		defaultSubAssigner: assigner,
+		userRepo:       repo,
+		settingService: settingService,
 	}
 
 	_, err := svc.CreateUser(context.Background(), &CreateUserInput{
@@ -141,8 +139,4 @@ func TestAdminService_CreateUser_AssignsDefaultSubscriptions(t *testing.T) {
 		Password: "password",
 	})
 	require.NoError(t, err)
-	require.Len(t, assigner.calls, 1)
-	require.Equal(t, int64(21), assigner.calls[0].UserID)
-	require.Equal(t, int64(5), assigner.calls[0].GroupID)
-	require.Equal(t, 30, assigner.calls[0].ValidityDays)
 }

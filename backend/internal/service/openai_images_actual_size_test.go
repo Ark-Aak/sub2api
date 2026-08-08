@@ -39,6 +39,16 @@ func TestDetectOpenAIImageResultSize(t *testing.T) {
 	require.Empty(t, detectOpenAIImageResultSize("not-image-data"))
 }
 
+func TestParseOpenAIImagesRequestRecordsImplicitSizeAsAuto(t *testing.T) {
+	body := []byte(`{"model":"gpt-image-2","prompt":"draw"}`)
+	c, _ := newNovelAITestGinContext(http.MethodPost, "/v1/images/generations", "application/json", body)
+
+	parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	require.Equal(t, "auto", parsed.Size)
+	require.Equal(t, ImageBillingSize2K, parsed.SizeTier)
+}
+
 func TestOpenAIGatewayServiceForwardImages_OAuthUsesDecodedOutputDimensions(t *testing.T) {
 	run := runOpenAIOAuthImageActualSizeTest(t, false)
 

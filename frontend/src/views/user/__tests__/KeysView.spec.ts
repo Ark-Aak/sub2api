@@ -285,6 +285,18 @@ describe('user KeysView column settings', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
+  it('keeps filters and actions in the same responsive toolbar row', async () => {
+    const wrapper = await mountView()
+
+    const toolbar = wrapper.get('[data-test="api-key-toolbar"]')
+    const filters = toolbar.get('[data-test="api-key-toolbar-filters"]')
+    const actions = toolbar.get('[data-test="api-key-toolbar-actions"]')
+
+    expect(filters.element.parentElement).toBe(actions.element.parentElement)
+    expect(filters.element.parentElement?.classList.contains('lg:flex-row')).toBe(true)
+    expect(filters.element.parentElement?.classList.contains('lg:items-center')).toBe(true)
+  })
+
   it('uses the default API key columns with low-frequency columns hidden', async () => {
     const wrapper = await mountView()
 

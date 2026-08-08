@@ -100,6 +100,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 
 	upstreamStart := time.Now()
 	var resp *http.Response
+	invalidCompactionBlobRetried := false
+	clientHasCompactionInput := requestHasGrokCompactionInput(body)
 	for attempt := 0; ; attempt++ {
 		upstreamReq, buildErr := buildGrokResponsesRequest(upstreamCtx, c, account, patchedBody, token, cacheIdentity, s.cfg)
 		if buildErr != nil {
@@ -113,8 +115,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		}
 
 		// xAI can reject encrypted reasoning copied from a response produced under
-		// another account or cache identity. Retry once with the same routing and
-		// credential after removing only the rejected encrypted reasoning payload.
+		// another account or cache identity. It can also retain a corrupt server-side
+		// compaction blob for a cache identity. Both recoveries share this one retry.
 		if attempt > 0 || resp.StatusCode != http.StatusBadRequest {
 			break
 		}
@@ -122,22 +124,32 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		if !isGrokInvalidEncryptedContentResponse(resp.StatusCode, respBody) {
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			break
+		if isGrokInvalidEncryptedContentResponse(resp.StatusCode, respBody) {
+			retryBody, changed, trimErr := trimGrokInvalidEncryptedContentRetryBody(patchedBody)
+			if trimErr != nil {
+				return nil, fmt.Errorf("prepare Grok invalid encrypted_content retry: %w", trimErr)
+			}
+			if changed {
+				patchedBody = retryBody
+				slog.Info("grok_invalid_encrypted_content_retry", "account_id", account.ID, "cache_identity_present", cacheIdentity != "")
+				continue
+			}
 		}
 
-		retryBody, changed, trimErr := trimGrokInvalidEncryptedContentRetryBody(patchedBody)
-		if trimErr != nil {
-			return nil, fmt.Errorf("prepare Grok invalid encrypted_content retry: %w", trimErr)
-		}
-		if !changed {
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			break
+		if isGrokInvalidCompactionBlobResponse(resp.StatusCode, respBody) && cacheIdentity != "" && !clientHasCompactionInput {
+			retryBody, deleteErr := sjson.DeleteBytes(patchedBody, "prompt_cache_key")
+			if deleteErr != nil {
+				return nil, fmt.Errorf("prepare Grok invalid compaction blob retry: %w", deleteErr)
+			}
+			patchedBody = retryBody
+			cacheIdentity = ""
+			invalidCompactionBlobRetried = true
+			slog.Info("grok_invalid_compaction_blob_retry", "account_id", account.ID)
+			continue
 		}
 
-		patchedBody = retryBody
-		slog.Info("grok_invalid_encrypted_content_retry", "account_id", account.ID, "cache_identity_present", cacheIdentity != "")
+		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		break
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -162,6 +174,17 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			Message:            upstreamMsg,
 		})
 		s.handleGrokAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
+		if invalidCompactionBlobRetried && isGrokInvalidCompactionBlobResponse(resp.StatusCode, respBody) {
+			setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			MarkResponseCommitted(c)
+			c.Data(resp.StatusCode, contentType, respBody)
+			return nil, fmt.Errorf("grok invalid compaction blob after cacheless retry: %s", upstreamMsg)
+		}
 		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
@@ -219,6 +242,44 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		Duration:        time.Since(startTime),
 		FirstTokenMs:    firstTokenMs,
 	}, nil
+}
+
+func isGrokInvalidCompactionBlobResponse(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+
+	code := strings.TrimSpace(gjson.GetBytes(body, "code").String())
+	message := ""
+	errNode := gjson.GetBytes(body, "error")
+	switch {
+	case errNode.Type == gjson.String:
+		message = errNode.String()
+	case errNode.IsObject():
+		message = firstNonEmpty(errNode.Get("message").String(), errNode.Get("error").String())
+		if code == "" {
+			code = strings.TrimSpace(errNode.Get("code").String())
+		}
+	default:
+		message = gjson.GetBytes(body, "message").String()
+	}
+
+	return strings.EqualFold(code, "invalid-argument") &&
+		strings.Contains(strings.ToLower(message), "could not decode the compaction blob")
+}
+
+func requestHasGrokCompactionInput(body []byte) bool {
+	input := gjson.GetBytes(body, "input")
+	items := input.Array()
+	if input.IsObject() {
+		items = []gjson.Result{input}
+	}
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "compaction") {
+			return true
+		}
+	}
+	return false
 }
 
 func isGrokInvalidEncryptedContentResponse(statusCode int, body []byte) bool {
@@ -1316,7 +1377,7 @@ func clearGrokRateLimitAfterRecovery(ctx context.Context, repo AccountRepository
 }
 
 func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, resetAt time.Time) {
-	if repo == nil || account == nil || account.ID <= 0 {
+	if repo == nil || account == nil || account.ID <= 0 || account.IsPoolMode() {
 		return
 	}
 	resetAt = normalizeGrokRateLimitResetAt(account, resetAt, time.Now())
@@ -1334,7 +1395,7 @@ func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *
 }
 
 func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Account, resetAt time.Time) {
-	if s == nil || account == nil {
+	if s == nil || account == nil || account.IsPoolMode() {
 		return
 	}
 	resetAt = normalizeGrokRateLimitResetAt(account, resetAt, time.Now())

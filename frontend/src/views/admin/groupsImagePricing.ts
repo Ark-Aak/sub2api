@@ -3,6 +3,7 @@ export const imagePricingPlatforms = new Set([
   "gemini",
   "grok",
   "openai",
+  "novelai",
 ]);
 
 export const supportsImagePricingPlatform = (platform: string): boolean =>
@@ -91,3 +92,6 @@ export const getDefaultVideoPreviewPrice = (
   const value = Number(placeholder);
   return Number.isFinite(value) ? value : null;
 };
+
+export const DEFAULT_NOVELAI_PRICE_PER_ANLAS = 0.003;
+export const DEFAULT_NOVELAI_BASE_FEE = 0;

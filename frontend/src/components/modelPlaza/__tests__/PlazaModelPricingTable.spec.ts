@@ -46,6 +46,12 @@ function mountTable(models: PlazaModel[], rateMultiplier: number, userRateMultip
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('renders a desktop comparison table and a mobile card for each model', () => {
+    const wrapper = mountTable([tokenModel(), tokenModel({ name: 'claude-haiku' })], 1)
+    expect(wrapper.find('table').exists()).toBe(true)
+    expect(wrapper.findAll('article')).toHaveLength(2)
+  })
+
   it('倍率为 1 时展示渠道单价原值($/1M),价格保底 2 位小数', () => {
     const wrapper = mountTable([tokenModel()], 1)
     const text = wrapper.text()
@@ -202,6 +208,45 @@ describe('PlazaModelPricingTable', () => {
     expect(text).toContain('$1.50')
     expect(text).toContain('$7.50')
     expect(text).toContain('$15.00')
+  })
+
+  it('仅配置长上下文阶梯时同时展示基础价与 >272K 价格', () => {
+    const model = tokenModel({
+      name: 'gpt-5.4',
+      pricing: {
+        billing_mode: 'token',
+        input_price: 2.5e-6,
+        output_price: 15e-6,
+        cache_write_price: 0,
+        cache_read_price: 0.25e-6,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: [
+          {
+            min_tokens: 272000,
+            max_tokens: null,
+            tier_label: '',
+            input_price: 5e-6,
+            output_price: 22.5e-6,
+            cache_write_price: null,
+            cache_read_price: 0.5e-6,
+            per_request_price: null
+          }
+        ]
+      },
+      official_pricing: null
+    })
+
+    const text = mountTable([model], 1).text()
+    expect(text).toContain('≤272K')
+    expect(text).toContain('>272K')
+    expect(text).toContain('$2.50')
+    expect(text).toContain('$15.00')
+    expect(text).toContain('$5.00')
+    expect(text).toContain('$22.50')
+    expect(text).toContain('$0.25')
+    expect(text).toContain('$0.50')
   })
 
   it('按图模型主行展示阶梯芯片,不把 image_output_price(每 token)当按次价', () => {

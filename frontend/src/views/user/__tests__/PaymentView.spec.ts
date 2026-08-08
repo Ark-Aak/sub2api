@@ -3,8 +3,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
-import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
-import type { CheckoutInfoResponse, MethodLimit, SubscriptionPlan } from '@/types/payment'
+import type { BalancePackagePlan, CheckoutInfoResponse, MethodLimit } from '@/types/payment'
 
 const routeState = vi.hoisted(() => ({
   path: '/purchase',
@@ -16,7 +15,6 @@ const routerPush = vi.hoisted(() => vi.fn())
 const routerResolve = vi.hoisted(() => vi.fn(() => ({ href: '/payment/stripe?mock=1' })))
 const createOrder = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
-const fetchActiveSubscriptions = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
@@ -62,13 +60,6 @@ vi.mock('@/stores/payment', () => ({
   }),
 }))
 
-vi.mock('@/stores/subscriptions', () => ({
-  useSubscriptionStore: () => ({
-    activeSubscriptions: [],
-    fetchActiveSubscriptions,
-  }),
-}))
-
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showError,
@@ -103,11 +94,12 @@ function checkoutInfoFixture(overrides: Partial<CheckoutInfoResponse> = {}) {
     },
     global_min: 0,
     global_max: 0,
-    plans: [],
+    balance_package_plans: [],
     balance_disabled: false,
     balance_recharge_multiplier: 1,
-    subscription_usd_to_cny_rate: 0,
+    balance_package_usd_to_cny_rate: 0,
     recharge_fee_rate: 0,
+    recharge_fee_mode: 'multiplier',
     help_text: '',
     help_image_url: '',
     stripe_publishable_key: '',
@@ -118,30 +110,28 @@ function checkoutInfoFixture(overrides: Partial<CheckoutInfoResponse> = {}) {
   }
 }
 
-function checkoutInfoWithPlansFixture(options: {
+function checkoutInfoWithBalancePackagesFixture(options: {
   checkout?: Partial<CheckoutInfoResponse>
   method?: Partial<MethodLimit>
-  plan?: Partial<SubscriptionPlan>
+  plan?: Partial<BalancePackagePlan>
 } = {}) {
   const base = checkoutInfoFixture(options.checkout).data
-  const plan: SubscriptionPlan = {
+  const plan: BalancePackagePlan = {
     id: 7,
-    group_id: 3,
     name: 'Starter',
     description: '',
     price: 128,
     original_price: 0,
+    balance_amount: 150,
     validity_days: 30,
-    validity_unit: 'day',
-    rate_multiplier: 1,
+    validity_unit: 'days',
     daily_limit_usd: null,
     weekly_limit_usd: null,
     monthly_limit_usd: null,
-    features: [],
-    group_platform: 'openai',
+    features: '',
+    product_name: '',
     sort_order: 1,
     for_sale: true,
-    group_name: 'OpenAI',
     ...options.plan,
   }
 
@@ -155,7 +145,7 @@ function checkoutInfoWithPlansFixture(options: {
           ...options.method,
         },
       },
-      plans: [plan],
+      balance_package_plans: [plan],
     },
   }
 }
@@ -200,23 +190,21 @@ function oauthOrderFixture() {
   }
 }
 
-async function mountSubscriptionConfirm(options: Parameters<typeof checkoutInfoWithPlansFixture>[0] = {}) {
+async function mountBalancePackageConfirm(options: Parameters<typeof checkoutInfoWithBalancePackagesFixture>[0] = {}) {
   vi.useRealTimers()
   routeState.path = '/purchase'
   routeState.query = {
-    tab: 'subscription',
-    group: '3',
+    tab: 'balance_package',
   }
   routerReplace.mockReset().mockResolvedValue(undefined)
   routerPush.mockReset().mockResolvedValue(undefined)
   routerResolve.mockClear()
   createOrder.mockReset()
   refreshUser.mockReset()
-  fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
   showError.mockReset()
   showInfo.mockReset()
   showWarning.mockReset()
-  getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoWithPlansFixture(options))
+  getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoWithBalancePackagesFixture(options))
   bridgeInvoke.mockReset()
   window.localStorage.clear()
   ;(window as Window & { WeixinJSBridge?: { invoke: typeof bridgeInvoke } }).WeixinJSBridge = undefined
@@ -234,29 +222,31 @@ async function mountSubscriptionConfirm(options: Parameters<typeof checkoutInfoW
   })
   await flushPromises()
   await flushPromises()
+  const planButton = wrapper.findAll('button').find(button => button.text().includes('Starter'))
+  await planButton?.trigger('click')
+  await flushPromises()
   return wrapper
 }
 
-async function mountSubscriptionPlanList(planCount: number) {
+async function mountBalancePackageList(planCount: number) {
   vi.useRealTimers()
   routeState.path = '/purchase'
-  routeState.query = { tab: 'subscription' }
+  routeState.query = { tab: 'balance_package' }
   routerReplace.mockReset().mockResolvedValue(undefined)
   routerPush.mockReset().mockResolvedValue(undefined)
   routerResolve.mockClear()
   createOrder.mockReset()
   refreshUser.mockReset()
-  fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
   showError.mockReset()
   showInfo.mockReset()
   showWarning.mockReset()
-  const basePlan = checkoutInfoWithPlansFixture().data.plans[0]
+  const basePlan = checkoutInfoWithBalancePackagesFixture().data.balance_package_plans![0]
   const plans = Array.from({ length: planCount }, (_, index) => ({
     ...basePlan,
     id: index + 1,
     name: `Plan ${index + 1}`,
   }))
-  getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({ plans }))
+  getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({ balance_package_plans: plans }))
   bridgeInvoke.mockReset()
   window.localStorage.clear()
   ;(window as Window & { WeixinJSBridge?: { invoke: typeof bridgeInvoke } }).WeixinJSBridge = undefined
@@ -277,10 +267,10 @@ async function mountSubscriptionPlanList(planCount: number) {
   return wrapper
 }
 
-describe('PaymentView subscription plan grid', () => {
+describe('PaymentView balance package grid', () => {
   it.each([3, 4, 6])('keeps %i plans on the existing mobile/tablet/desktop grid', async (planCount) => {
-    const wrapper = await mountSubscriptionPlanList(planCount)
-    const cards = wrapper.findAllComponents(SubscriptionPlanCard)
+    const wrapper = await mountBalancePackageList(planCount)
+    const cards = wrapper.findAll('button').filter(button => button.text().includes('Plan '))
 
     expect(cards).toHaveLength(planCount)
     expect([...(cards[0].element.parentElement?.classList ?? [])]).toEqual(expect.arrayContaining([
@@ -292,12 +282,12 @@ describe('PaymentView subscription plan grid', () => {
   })
 })
 
-describe('PaymentView subscription confirmation amounts', () => {
-  it('shows converted CNY pay amount using the subscription rate, not the balance multiplier', async () => {
-    const wrapper = await mountSubscriptionConfirm({
+describe('PaymentView balance package confirmation amounts', () => {
+  it('shows converted CNY pay amount using the package rate, not the balance multiplier', async () => {
+    const wrapper = await mountBalancePackageConfirm({
       checkout: {
         balance_recharge_multiplier: 0.14,
-        subscription_usd_to_cny_rate: 7.15,
+        balance_package_usd_to_cny_rate: 7.15,
       },
       method: {
         currency: 'CNY',
@@ -310,22 +300,19 @@ describe('PaymentView subscription confirmation amounts', () => {
 
     const text = wrapper.text()
     const convertedPrice = formatPaymentAmount(71.43, 'CNY')
-    const convertedOriginalPrice = formatPaymentAmount(92.88, 'CNY')
 
     expect(text).toContain(convertedPrice)
-    expect(text).toContain(convertedOriginalPrice)
     expect(text).not.toContain(formatPaymentAmount(9.99, 'CNY'))
-    // 换算必须使用订阅汇率（×7.15），而不是余额倍率（÷0.14 = 71.36）
+    // 换算必须使用余额包汇率（x7.15），而不是余额倍率（/0.14 = 71.36）。
     expect(text).not.toContain(formatPaymentAmount(71.36, 'CNY'))
     expect(wrapper.findAll('button').some(button => button.text().includes(convertedPrice))).toBe(true)
   })
 
-  it('keeps plan price when the subscription rate is not configured or payment currency is not CNY', async () => {
-    // opt-in 回归锁：即使余额倍率已配置，未配置订阅汇率时 CNY 订阅仍按 price 直付
-    const cnyWrapper = await mountSubscriptionConfirm({
+  it('keeps plan price when the package rate is not configured or payment currency is not CNY', async () => {
+    const cnyWrapper = await mountBalancePackageConfirm({
       checkout: {
         balance_recharge_multiplier: 0.14,
-        subscription_usd_to_cny_rate: 0,
+        balance_package_usd_to_cny_rate: 0,
       },
       method: {
         currency: 'CNY',
@@ -339,9 +326,9 @@ describe('PaymentView subscription confirmation amounts', () => {
     expect(cnyWrapper.text()).not.toContain(formatPaymentAmount(57.07, 'CNY'))
     expect(cnyWrapper.text()).not.toContain(formatPaymentAmount(57.13, 'CNY'))
 
-    const usdWrapper = await mountSubscriptionConfirm({
+    const usdWrapper = await mountBalancePackageConfirm({
       checkout: {
-        subscription_usd_to_cny_rate: 7.15,
+        balance_package_usd_to_cny_rate: 7.15,
       },
       method: {
         currency: 'USD',
@@ -353,13 +340,12 @@ describe('PaymentView subscription confirmation amounts', () => {
     })
 
     expect(usdWrapper.text()).toContain(formatPaymentAmount(7.99, 'USD'))
-    expect(usdWrapper.text()).toContain(formatPaymentAmount(9.99, 'USD'))
   })
 
   it('adds fee rate after CNY rate conversion to match backend pay_amount', async () => {
-    const wrapper = await mountSubscriptionConfirm({
+    const wrapper = await mountBalancePackageConfirm({
       checkout: {
-        subscription_usd_to_cny_rate: 7.15,
+        balance_package_usd_to_cny_rate: 7.15,
         recharge_fee_rate: 2.5,
       },
       method: {
@@ -380,6 +366,32 @@ describe('PaymentView subscription confirmation amounts', () => {
     expect(text).toContain(total)
     expect(wrapper.findAll('button').some(button => button.text().includes(total))).toBe(true)
   })
+
+  it('uses divisor fee mode after CNY rate conversion', async () => {
+    const wrapper = await mountBalancePackageConfirm({
+      checkout: {
+        balance_package_usd_to_cny_rate: 7.15,
+        recharge_fee_rate: 2.5,
+        recharge_fee_mode: 'divisor',
+      },
+      method: {
+        currency: 'CNY',
+      },
+      plan: {
+        price: 9.99,
+      },
+    })
+
+    const text = wrapper.text()
+    const convertedPrice = formatPaymentAmount(71.43, 'CNY')
+    const fee = formatPaymentAmount(1.84, 'CNY')
+    const total = formatPaymentAmount(73.27, 'CNY')
+
+    expect(text).toContain(convertedPrice)
+    expect(text).toContain(fee)
+    expect(text).toContain(total)
+    expect(wrapper.findAll('button').some(button => button.text().includes(total))).toBe(true)
+  })
 })
 
 describe('PaymentView payment recovery', () => {
@@ -392,7 +404,6 @@ describe('PaymentView payment recovery', () => {
     routerResolve.mockClear()
     createOrder.mockReset()
     refreshUser.mockReset()
-    fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
     showError.mockReset()
     showInfo.mockReset()
     showWarning.mockReset()
@@ -476,7 +487,6 @@ describe('PaymentView WeChat JSAPI flow', () => {
     routerResolve.mockClear()
     createOrder.mockReset()
     refreshUser.mockReset()
-    fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
     showError.mockReset()
     showInfo.mockReset()
     showWarning.mockReset()
@@ -512,6 +522,7 @@ describe('PaymentView WeChat JSAPI flow', () => {
         order_id: '123',
         out_trade_no: 'sub2_jsapi_123',
         resume_token: 'resume-token-123',
+        order_type: 'balance',
       },
     })
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
@@ -605,15 +616,15 @@ describe('PaymentView WeChat JSAPI flow', () => {
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
   })
 
-  it('keeps subscription resume context for token-only WeChat callbacks', async () => {
+  it('converts legacy subscription resume params into a balance package callback', async () => {
     routeState.query = {
       wechat_resume: '1',
-      wechat_resume_token: 'resume-subscription-7',
+      wechat_resume_token: 'resume-package-7',
       payment_type: 'wxpay_direct',
       order_type: 'subscription',
       plan_id: '7',
     }
-    getCheckoutInfo.mockResolvedValue(checkoutInfoWithPlansFixture())
+    getCheckoutInfo.mockResolvedValue(checkoutInfoWithBalancePackagesFixture())
     createOrder.mockResolvedValue(oauthOrderFixture())
 
     const originalLocation = window.location
@@ -640,13 +651,13 @@ describe('PaymentView WeChat JSAPI flow', () => {
     expect(routerReplace).toHaveBeenCalledWith({ path: '/purchase', query: {} })
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       payment_type: 'wxpay',
-      order_type: 'subscription',
+      order_type: 'balance_package',
       plan_id: 7,
-      wechat_resume_token: 'resume-subscription-7',
+      wechat_resume_token: 'resume-package-7',
     }))
     expect(locationState.href).toContain('/api/v1/auth/oauth/wechat/payment/start?')
     expect(new URL(locationState.href, 'http://localhost').searchParams.get('redirect')).toBe(
-      '/purchase?from=wechat&payment_type=wxpay&order_type=subscription&plan_id=7',
+      '/purchase?from=wechat&payment_type=wxpay&order_type=balance_package&plan_id=7',
     )
 
     Object.defineProperty(window, 'location', {

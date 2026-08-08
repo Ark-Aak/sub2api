@@ -537,7 +537,7 @@ export default {
       billingType: 'Billing Type',
       allBillingTypes: 'All Billing Types',
       billingTypeBalance: 'Balance',
-      billingTypeSubscription: 'Subscription',
+      billingTypeSubscription: 'Subscription Package',
       billingMode: 'Billing Mode',
       billingModeToken: 'Token',
       billingModePerRequest: 'Per Request',

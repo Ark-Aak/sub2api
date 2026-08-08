@@ -14,10 +14,19 @@ describe('parseWechatResumeRoute', () => {
     }, [], 88)).toEqual({
       wechatResumeToken: 'resume-token-123',
       paymentType: 'wxpay',
-      orderType: 'subscription',
+      orderType: 'balance_package',
       orderAmount: 0,
       planId: 7,
     })
+  })
+
+  it('never restores a legacy subscription order type', () => {
+    expect(parseWechatResumeRoute({
+      wechat_resume: '1',
+      wechat_resume_token: 'legacy-token',
+      order_type: 'subscription',
+      plan_id: '7',
+    }, [{ id: 7, price: 20, order_type: 'balance_package' }], 88)?.orderType).toBe('balance_package')
   })
 
   it('falls back to legacy openid-based resume when opaque token is absent', () => {

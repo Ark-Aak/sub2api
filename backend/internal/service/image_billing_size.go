@@ -116,6 +116,10 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 	if result == nil || result.ImageCount <= 0 {
 		return
 	}
+	if result.NovelAIAnlas != nil {
+		applyNovelAIImageBillingResolution(result)
+		return
+	}
 	inputSize := strings.TrimSpace(result.ImageInputSize)
 	if inputSize == "" && strings.TrimSpace(result.ImageSize) != ImageBillingSize2K {
 		inputSize = strings.TrimSpace(result.ImageSize)
@@ -133,6 +137,28 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 		&result.ImageSizeBreakdown,
 		resolved,
 	)
+}
+
+func applyNovelAIImageBillingResolution(result *OpenAIForwardResult) {
+	billingSize := NormalizeImageBillingTierOrDefault(result.ImageSize)
+	inputSize := strings.TrimSpace(result.ImageInputSize)
+	outputSizes := compactTrimmedStrings(result.ImageOutputSizes)
+	if len(outputSizes) == 0 && strings.TrimSpace(result.ImageOutputSize) != "" {
+		outputSizes = []string{strings.TrimSpace(result.ImageOutputSize)}
+	}
+
+	result.ImageSize = billingSize
+	result.ImageInputSize = inputSize
+	result.ImageOutputSize = firstDisplayImageOutputSize(outputSizes)
+	result.ImageSizeBreakdown = map[string]int{billingSize: result.ImageCount}
+	switch {
+	case len(outputSizes) > 0:
+		result.ImageSizeSource = ImageSizeSourceOutput
+	case inputSize != "":
+		result.ImageSizeSource = ImageSizeSourceInput
+	default:
+		result.ImageSizeSource = ImageSizeSourceDefault
+	}
 }
 
 func ApplyForwardImageBillingResolution(result *ForwardResult) {

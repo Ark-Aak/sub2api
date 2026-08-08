@@ -160,6 +160,19 @@
             <PlatformIcon platform="grok" size="sm" />
             Grok
           </button>
+          <button
+            type="button"
+            @click="form.platform = 'novelai'"
+            :class="[
+              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              form.platform === 'novelai'
+                ? 'bg-white text-rose-600 shadow-sm dark:bg-dark-600 dark:text-rose-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+            ]"
+          >
+            <PlatformIcon platform="novelai" size="sm" />
+            NovelAI
+          </button>
         </div>
       </div>
 
@@ -408,6 +421,27 @@
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.types.responsesApi') }}</span>
             </div>
           </button>
+        </div>
+      </div>
+
+      <!-- NovelAI only supports persistent access tokens. -->
+      <div v-if="form.platform === 'novelai'">
+        <label class="input-label">{{ t('admin.accounts.accountType') }}</label>
+        <div
+          class="mt-2 flex items-center gap-3 rounded-lg border-2 border-rose-500 bg-rose-50 p-3 dark:bg-rose-900/20"
+          data-testid="novelai-account-type-api-key"
+        >
+          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-500 text-white">
+            <PlatformIcon platform="novelai" size="sm" />
+          </div>
+          <div>
+            <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              {{ t('admin.accounts.novelai.accountTypeTitle') }}
+            </span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.novelai.accountTypeDesc') }}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -1113,6 +1147,8 @@
                   ? 'https://generativelanguage.googleapis.com'
                   : form.platform === 'grok'
                     ? 'https://api.x.ai/v1'
+                    : form.platform === 'novelai'
+                      ? 'https://image.novelai.net'
                     : 'https://api.anthropic.com'
             "
           />
@@ -1137,6 +1173,8 @@
                   ? 'AIza...'
                   : form.platform === 'grok'
                     ? 'xai-...'
+                    : form.platform === 'novelai'
+                      ? 'NovelAI persistent access token'
                     : 'sk-ant-...'
             "
           />
@@ -3599,6 +3637,7 @@ const baseUrlHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (form.platform === 'grok') return ''
+  if (form.platform === 'novelai') return t('admin.accounts.novelai.baseUrlHint')
   return t('admin.accounts.baseUrlHint')
 })
 
@@ -3606,6 +3645,7 @@ const apiKeyHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
   if (form.platform === 'grok') return ''
+  if (form.platform === 'novelai') return t('admin.accounts.novelai.apiKeyHint')
   return t('admin.accounts.apiKeyHint')
 })
 
@@ -4180,6 +4220,8 @@ watch(
           ? 'https://generativelanguage.googleapis.com'
           : newPlatform === 'grok'
             ? 'https://api.x.ai/v1'
+            : newPlatform === 'novelai'
+              ? 'https://image.novelai.net'
             : 'https://api.anthropic.com'
     // Clear model-related settings
     allowedModels.value = []
@@ -4204,6 +4246,13 @@ watch(
       accountCategory.value = 'oauth-based'
       addMethod.value = 'oauth'
       modelRestrictionMode.value = 'mapping'
+      form.concurrency = 1
+      form.load_factor = null
+    }
+    if (newPlatform === 'novelai') {
+      accountCategory.value = 'apikey'
+      modelRestrictionMode.value = 'whitelist'
+      allowedModels.value = getModelsByPlatform('novelai')
       form.concurrency = 1
       form.load_factor = null
     }
@@ -5057,6 +5106,8 @@ const handleSubmit = async () => {
         ? 'https://generativelanguage.googleapis.com'
         : form.platform === 'grok'
           ? 'https://api.x.ai/v1'
+          : form.platform === 'novelai'
+            ? 'https://image.novelai.net'
           : 'https://api.anthropic.com'
 
   // Build credentials with optional model mapping

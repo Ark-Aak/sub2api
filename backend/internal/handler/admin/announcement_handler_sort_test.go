@@ -62,17 +62,12 @@ func (r *announcementReadRepoCapture) GetReadMapByUsers(ctx context.Context, ann
 	return map[int64]time.Time{}, nil
 }
 
-type announcementUserSubRepoCapture struct {
-	service.UserSubscriptionRepository
-}
-
 func newAnnouncementSortTestRouter(announcementRepo *announcementRepoCapture, userRepo *announcementUserRepoCapture) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	svc := service.NewAnnouncementService(
 		announcementRepo,
 		&announcementReadRepoCapture{},
 		userRepo,
-		&announcementUserSubRepoCapture{},
 	)
 	handler := NewAnnouncementHandler(svc)
 	router := gin.New()

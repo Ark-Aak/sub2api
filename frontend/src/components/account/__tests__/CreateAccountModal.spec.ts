@@ -242,6 +242,38 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBeUndefined()
   })
 
+  it('creates a NovelAI API-key account with its native default endpoint', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'NovelAI')
+
+    const form = wrapper.get('form#create-account-form')
+    expect(form.get('[data-testid="novelai-account-type-api-key"]').text()).toContain(
+      'admin.accounts.novelai.accountTypeTitle',
+    )
+    expect(form.text()).toContain('admin.accounts.novelai.baseUrlHint')
+    expect(form.text()).toContain('admin.accounts.novelai.apiKeyHint')
+    expect(form.text()).not.toContain('admin.accounts.baseUrlHint')
+    expect(form.text()).not.toContain('admin.accounts.apiKeyHint')
+
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('NovelAI account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('persistent-token')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'NovelAI account',
+        platform: 'novelai',
+        type: 'apikey',
+        credentials: expect.objectContaining({
+          api_key: 'persistent-token',
+          base_url: 'https://image.novelai.net',
+        }),
+      }),
+    )
+  })
+
   it('leaves Codex session import billing ownership to the backend', async () => {
     const wrapper = await openCodexImportStep()
     await wrapper.get('[data-testid="import-codex-session"]').trigger('click')

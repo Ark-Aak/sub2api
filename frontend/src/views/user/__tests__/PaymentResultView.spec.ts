@@ -196,6 +196,35 @@ describe('PaymentResultView', () => {
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
   })
 
+  it('uses the order fee mode snapshot when rendering a divisor fee', async () => {
+    routeState.query = {
+      resume_token: 'resume-divisor',
+    }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: {
+        ...orderFactory('PAID'),
+        amount: 100,
+        pay_amount: 101.02,
+        fee_rate: 1,
+        fee_mode: 'divisor',
+      },
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('101.02')
+    expect(wrapper.text()).toContain('100.00')
+    expect(wrapper.text()).toContain('1.02')
+  })
+
   it('refreshes a pending resume-token result until the order becomes paid', async () => {
     vi.useFakeTimers()
     routeState.query = {

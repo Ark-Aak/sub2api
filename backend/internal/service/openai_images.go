@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -86,8 +87,65 @@ type OpenAIImagesRequest struct {
 	MaskImageURL       string
 	Uploads            []OpenAIImagesUpload
 	MaskUpload         *OpenAIImagesUpload
+	NovelAI            *NovelAIImageOptions
 	Body               []byte
 	bodyHash           string
+}
+
+// NovelAIImageOptions contains provider-specific extensions accepted under the
+// top-level "novelai" object. Keeping these fields namespaced preserves the
+// OpenAI-compatible surface for clients that do not use NovelAI.
+type NovelAIImageOptions struct {
+	UndesiredContent string                    `json:"undesired_content"`
+	NegativePrompt   string                    `json:"negative_prompt"`
+	Action           string                    `json:"action"`
+	Image            string                    `json:"image"`
+	Mask             string                    `json:"mask"`
+	Strength         *float64                  `json:"strength"`
+	Noise            *float64                  `json:"noise"`
+	InpaintStrength  *float64                  `json:"inpaint_img2img_strength"`
+	References       []NovelAIPreciseReference `json:"references"`
+	Seed             *int64                    `json:"seed"`
+	Steps            *int                      `json:"steps"`
+	Sampler          string                    `json:"sampler"`
+	CFGScale         *float64                  `json:"cfg_scale"`
+	CFGRescale       *float64                  `json:"cfg_rescale"`
+	NoiseSchedule    string                    `json:"noise_schedule"`
+	SMEA             *bool                     `json:"smea"`
+	SMEADyn          *bool                     `json:"smea_dyn"`
+	QualityTags      *bool                     `json:"quality_tags"`
+	UCPreset         *int                      `json:"uc_preset"`
+	Characters       []NovelAICharacterPrompt  `json:"characters"`
+
+	validatedImage      *novelAIInputImage
+	validatedMask       *novelAIInputImage
+	validatedReferences []*novelAIInputImage
+	preparedInpaint     *novelAIInpaintContext
+}
+
+// NovelAIPreciseReference maps the REST extension to NovelAI's current
+// Precise Reference (director reference) parameters. Description accepts the
+// values exposed by NovelAI's image UI: character, style, and character&style.
+type NovelAIPreciseReference struct {
+	Image                string   `json:"image"`
+	Description          string   `json:"description"`
+	Strength             *float64 `json:"strength"`
+	Fidelity             *float64 `json:"fidelity"`
+	InformationExtracted *float64 `json:"information_extracted"`
+}
+
+// NovelAICharacterPrompt is the REST-friendly representation of a NovelAI V4
+// character caption. Gender is converted to NovelAI's girl/boy/other tag.
+type NovelAICharacterPrompt struct {
+	Gender         string                  `json:"gender"`
+	Prompt         string                  `json:"prompt"`
+	NegativePrompt string                  `json:"negative_prompt"`
+	Center         *NovelAICharacterCenter `json:"center"`
+}
+
+type NovelAICharacterCenter struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
 }
 
 func (r *OpenAIImagesRequest) ModerationBody() []byte {
@@ -95,8 +153,19 @@ func (r *OpenAIImagesRequest) ModerationBody() []byte {
 		return nil
 	}
 	payload := map[string]any{}
+	prompts := make([]string, 0, 1)
 	if prompt := strings.TrimSpace(r.Prompt); prompt != "" {
-		payload["prompt"] = prompt
+		prompts = append(prompts, prompt)
+	}
+	if r.NovelAI != nil {
+		for _, character := range r.NovelAI.Characters {
+			if prompt := strings.TrimSpace(character.Prompt); prompt != "" {
+				prompts = append(prompts, prompt)
+			}
+		}
+	}
+	if len(prompts) > 0 {
+		payload["prompt"] = strings.Join(prompts, "\n")
 	}
 	images := r.moderationImages()
 	if len(images) > 0 {
@@ -136,7 +205,27 @@ func (r *OpenAIImagesRequest) moderationImages() []map[string]string {
 			images = append(images, map[string]string{"image_url": dataURL})
 		}
 	}
+	if r.NovelAI != nil {
+		if dataURL := r.NovelAI.moderationImageDataURL(r.NovelAI.validatedImage); dataURL != "" {
+			images = append(images, map[string]string{"image_url": dataURL})
+		}
+		if dataURL := r.NovelAI.moderationImageDataURL(r.NovelAI.validatedMask); dataURL != "" {
+			images = append(images, map[string]string{"image_url": dataURL})
+		}
+		for _, reference := range r.NovelAI.validatedReferences {
+			if dataURL := r.NovelAI.moderationImageDataURL(reference); dataURL != "" {
+				images = append(images, map[string]string{"image_url": dataURL})
+			}
+		}
+	}
 	return images
+}
+
+func (*NovelAIImageOptions) moderationImageDataURL(input *novelAIInputImage) string {
+	if input == nil || len(input.Data) == 0 || input.MIME == "" {
+		return ""
+	}
+	return fmt.Sprintf("data:%s;base64,%s", input.MIME, base64.StdEncoding.EncodeToString(input.Data))
 }
 
 func (u OpenAIImagesUpload) ModerationDataURL() string {
@@ -176,6 +265,10 @@ func (r *OpenAIImagesRequest) StickySessionSeed() string {
 }
 
 func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
+	return s.ParseImagesRequestForPlatform(c, body, PlatformOpenAI)
+}
+
+func (s *OpenAIGatewayService) ParseImagesRequestForPlatform(c *gin.Context, body []byte, platform string) (*OpenAIImagesRequest, error) {
 	if c == nil || c.Request == nil {
 		return nil, fmt.Errorf("missing request context")
 	}
@@ -214,8 +307,8 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		}
 	}
 
-	applyOpenAIImagesDefaults(req)
-	if err := validateOpenAIImagesModel(req.Model); err != nil {
+	applyImagesDefaultsForPlatform(req, platform)
+	if err := validateImagesRequestForPlatform(req, platform); err != nil {
 		return nil, err
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
@@ -241,7 +334,11 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		if nResult.Type != gjson.Number {
 			return fmt.Errorf("invalid n field type")
 		}
-		req.N = int(nResult.Int())
+		nValue := nResult.Float()
+		if math.IsNaN(nValue) || math.IsInf(nValue, 0) || nValue != math.Trunc(nValue) {
+			return fmt.Errorf("n must be an integer")
+		}
+		req.N = int(nValue)
 		if req.N <= 0 {
 			return fmt.Errorf("n must be greater than 0")
 		}
@@ -299,6 +396,18 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		if len(req.InputImageURLs) == 0 {
 			return fmt.Errorf("images[].image_url is required")
 		}
+	}
+	if novelAIResult := gjson.GetBytes(body, "novelai"); novelAIResult.Exists() {
+		if !novelAIResult.IsObject() {
+			return fmt.Errorf("invalid novelai field type")
+		}
+		decoder := json.NewDecoder(strings.NewReader(novelAIResult.Raw))
+		decoder.DisallowUnknownFields()
+		var options NovelAIImageOptions
+		if err := decoder.Decode(&options); err != nil {
+			return fmt.Errorf("invalid novelai options: %w", err)
+		}
+		req.NovelAI = &options
 	}
 	req.HasNativeOptions = hasOpenAINativeImageOptions(func(path string) bool {
 		return gjson.GetBytes(body, path).Exists()
@@ -447,6 +556,9 @@ func applyOpenAIImagesDefaults(req *OpenAIImagesRequest) {
 	if req.N <= 0 {
 		req.N = 1
 	}
+	if strings.TrimSpace(req.Size) == "" {
+		req.Size = "auto"
+	}
 	if strings.TrimSpace(req.Model) != "" {
 		req.Model = strings.TrimSpace(req.Model)
 		return
@@ -486,6 +598,8 @@ func normalizeOpenAIImagesEndpointPath(path string) string {
 	trimmed := strings.TrimSpace(path)
 	switch {
 	case strings.Contains(trimmed, "/images/generations"):
+		return openAIImagesGenerationsEndpoint
+	case strings.Contains(trimmed, "/online-images/generations"), strings.Contains(trimmed, "/online-images/estimate"):
 		return openAIImagesGenerationsEndpoint
 	case strings.Contains(trimmed, "/images/edits"):
 		return openAIImagesEditsEndpoint
@@ -558,6 +672,9 @@ func (s *OpenAIGatewayService) ForwardImages(
 ) (*OpenAIForwardResult, error) {
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
+	}
+	if account != nil && account.Platform == PlatformNovelAI {
+		return s.forwardNovelAIImages(ctx, c, account, parsed, channelMappedModel)
 	}
 	switch account.Type {
 	case AccountTypeAPIKey:

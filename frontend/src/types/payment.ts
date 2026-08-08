@@ -21,7 +21,7 @@ export type OrderStatus =
 
 export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex'
 
-export type OrderType = 'balance' | 'subscription'
+export type OrderType = 'balance' | 'subscription' | 'balance_package'
 
 // ==================== Configuration ====================
 
@@ -34,7 +34,7 @@ export interface PaymentConfig {
   order_timeout_minutes: number
   balance_disabled: boolean
   balance_recharge_multiplier: number
-  subscription_usd_to_cny_rate: number
+  balance_package_usd_to_cny_rate: number
   enabled_payment_types: PaymentType[]
   help_image_url: string
   help_text: string
@@ -65,12 +65,13 @@ export interface CheckoutInfoResponse {
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
-  plans: SubscriptionPlan[]
+  balance_package_plans: BalancePackagePlan[]
   balance_disabled: boolean
   balance_recharge_multiplier: number
-  /** Subscription CNY conversion rate (1 USD = X CNY); 0 = disabled, plan price is charged as-is */
-  subscription_usd_to_cny_rate: number
+  /** Balance package CNY conversion rate (1 USD = X CNY); 0 charges the product price as-is. */
+  balance_package_usd_to_cny_rate: number
   recharge_fee_rate: number
+  recharge_fee_mode: 'multiplier' | 'divisor'
   help_text: string
   help_image_url: string
   stripe_publishable_key: string
@@ -89,6 +90,7 @@ export interface PaymentOrder {
   pay_amount: number
   currency?: string
   fee_rate: number
+  fee_mode?: 'multiplier' | 'divisor'
   payment_type: string
   out_trade_no: string
   status: OrderStatus
@@ -134,6 +136,61 @@ export interface SubscriptionPlan {
   features: string[]
   for_sale: boolean
   sort_order: number
+}
+
+export interface BalancePackagePlan {
+  id: number
+  name: string
+  description: string
+  price: number
+  original_price?: number | null
+  currency?: string
+  balance_amount: number
+  validity_days: number
+  validity_unit: string
+  daily_limit_usd?: number | null
+  weekly_limit_usd?: number | null
+  monthly_limit_usd?: number | null
+  features: string
+  product_name: string
+  for_sale: boolean
+  sort_order: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface UserBalancePackage {
+  id: number
+  user_id: number
+  user_email?: string
+  user_username?: string
+  plan_id?: number | null
+  source_order_id?: number | null
+  name: string
+  status: 'active' | 'exhausted' | 'expired' | 'refunded' | 'voided'
+  total_amount: number
+  remaining_amount: number
+  effective_available: number
+  daily_limit_usd?: number | null
+  weekly_limit_usd?: number | null
+  monthly_limit_usd?: number | null
+  daily_usage_usd: number
+  weekly_usage_usd: number
+  monthly_usage_usd: number
+  daily_window_start?: string | null
+  weekly_window_start?: string | null
+  monthly_window_start?: string | null
+  starts_at: string
+  expires_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface BalancePackageSummary {
+  package_available: number
+  permanent_balance: number
+  total_available: number
+  active_package_count: number
 }
 
 export interface PaymentChannel {
@@ -210,6 +267,7 @@ export interface CreateOrderResult {
   payment_env?: string
   pay_amount: number
   fee_rate: number
+  fee_mode?: 'multiplier' | 'divisor'
   expires_at: string
   result_type?: CreateOrderResultType
   payment_type?: string

@@ -303,6 +303,7 @@ export default {
         gemini: 'Gemini',
         antigravity: 'Antigravity',
         grok: 'Grok',
+        novelai: 'NovelAI',
       },
       types: {
         oauth: 'OAuth',
@@ -644,6 +645,12 @@ export default {
       grok: {
         baseUrlHint: 'Grok OAuth 账号会转发到官方 xAI API Base URL。',
         apiKeyHint: 'Grok 订阅支持使用 OAuth refresh token；API Key 账号不在本次范围内。'
+      },
+      novelai: {
+        accountTypeTitle: 'NovelAI API Key',
+        accountTypeDesc: '使用持久访问令牌连接 NovelAI 生图接口',
+        baseUrlHint: '留空使用 NovelAI 官方生图 API',
+        apiKeyHint: '您的 NovelAI 持久访问令牌'
       },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',

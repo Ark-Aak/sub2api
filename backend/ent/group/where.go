@@ -185,6 +185,16 @@ func ImagePrice4k(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldImagePrice4k, v))
 }
 
+// NovelaiPricePerAnlas applies equality check predicate on the "novelai_price_per_anlas" field. It's identical to NovelaiPricePerAnlasEQ.
+func NovelaiPricePerAnlas(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiBaseFee applies equality check predicate on the "novelai_base_fee" field. It's identical to NovelaiBaseFeeEQ.
+func NovelaiBaseFee(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldNovelaiBaseFee, v))
+}
+
 // BatchImageDiscountMultiplier applies equality check predicate on the "batch_image_discount_multiplier" field. It's identical to BatchImageDiscountMultiplierEQ.
 func BatchImageDiscountMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldBatchImageDiscountMultiplier, v))
@@ -1468,6 +1478,86 @@ func ImagePrice4kIsNil() predicate.Group {
 // ImagePrice4kNotNil applies the NotNil predicate on the "image_price_4k" field.
 func ImagePrice4kNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldImagePrice4k))
+}
+
+// NovelaiPricePerAnlasEQ applies the EQ predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiPricePerAnlasNEQ applies the NEQ predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiPricePerAnlasIn applies the In predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldNovelaiPricePerAnlas, vs...))
+}
+
+// NovelaiPricePerAnlasNotIn applies the NotIn predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldNovelaiPricePerAnlas, vs...))
+}
+
+// NovelaiPricePerAnlasGT applies the GT predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiPricePerAnlasGTE applies the GTE predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiPricePerAnlasLT applies the LT predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiPricePerAnlasLTE applies the LTE predicate on the "novelai_price_per_anlas" field.
+func NovelaiPricePerAnlasLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldNovelaiPricePerAnlas, v))
+}
+
+// NovelaiBaseFeeEQ applies the EQ predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldNovelaiBaseFee, v))
+}
+
+// NovelaiBaseFeeNEQ applies the NEQ predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldNovelaiBaseFee, v))
+}
+
+// NovelaiBaseFeeIn applies the In predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldNovelaiBaseFee, vs...))
+}
+
+// NovelaiBaseFeeNotIn applies the NotIn predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldNovelaiBaseFee, vs...))
+}
+
+// NovelaiBaseFeeGT applies the GT predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldNovelaiBaseFee, v))
+}
+
+// NovelaiBaseFeeGTE applies the GTE predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldNovelaiBaseFee, v))
+}
+
+// NovelaiBaseFeeLT applies the LT predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldNovelaiBaseFee, v))
+}
+
+// NovelaiBaseFeeLTE applies the LTE predicate on the "novelai_base_fee" field.
+func NovelaiBaseFeeLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldNovelaiBaseFee, v))
 }
 
 // BatchImageDiscountMultiplierEQ applies the EQ predicate on the "batch_image_discount_multiplier" field.

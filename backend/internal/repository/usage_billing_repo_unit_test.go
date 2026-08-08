@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
@@ -16,11 +17,28 @@ import (
 const (
 	conditionalBalanceDeductSQL = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1\s+RETURNING balance`
 	overdraftBalanceDeductSQL   = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL\s+RETURNING balance`
-	reserveBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) \+ \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1\s+RETURNING balance, frozen_balance`
+	reserveBatchImageHoldSQL    = `(?s)UPDATE users SET balance=balance-\$1,.*WHERE id=\$2 AND deleted_at IS NULL AND balance >= \$1.*RETURNING balance,frozen_balance`
 	captureBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance\s+\+ CASE WHEN \$1 > \$2 THEN \$1 - \$2 ELSE 0 END\s+- CASE WHEN \$2 > \$1 THEN \$2 - \$1 ELSE 0 END,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$3 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
 	releaseBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance \+ \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
 	userExistsForBillingSQL     = `(?s)SELECT 1\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL`
+	transactionNowSQL           = `SELECT NOW\(\)`
+	spendablePackagesSQL        = `(?s)SELECT id, remaining_amount, daily_limit_usd, weekly_limit_usd, monthly_limit_usd,.*FROM user_balance_packages.*FOR UPDATE`
+	availablePackagesSQL        = `(?s)SELECT COALESCE\(SUM\(LEAST\(.*FROM user_balance_packages p.*p.user_id=\$1`
+	balancePackageLedgerSQL     = `(?s)INSERT INTO balance_package_ledger`
+	balancePackageHoldExistsSQL = `SELECT 1 FROM balance_package_holds WHERE batch_id=\$1 AND api_key_id=\$2 LIMIT 1`
 )
+
+func expectNoSpendableBalancePackages(mock sqlmock.Sqlmock, now time.Time, userID int64) {
+	mock.ExpectQuery(transactionNowSQL).
+		WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
+	mock.ExpectQuery(spendablePackagesSQL).
+		WithArgs(userID, now).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "remaining_amount", "daily_limit_usd", "weekly_limit_usd", "monthly_limit_usd",
+			"daily_usage_usd", "weekly_usage_usd", "monthly_usage_usd",
+			"daily_window_start", "weekly_window_start", "monthly_window_start",
+		}))
+}
 
 func TestDeductUsageBillingBalance_UsesSufficientBalanceGuard(t *testing.T) {
 	ctx := context.Background()
@@ -78,12 +96,19 @@ func TestApplyUsageBillingEffects_FlagsBalanceOverdraft(t *testing.T) {
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	now := time.Date(2026, time.July, 31, 12, 0, 0, 0, time.UTC)
+	expectNoSpendableBalancePackages(mock, now, 42)
 	mock.ExpectQuery(conditionalBalanceDeductSQL).
 		WithArgs(10.0, int64(42)).
 		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(overdraftBalanceDeductSQL).
 		WithArgs(10.0, int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-5.0))
+	mock.ExpectExec(balancePackageLedgerSQL).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(availablePackagesSQL).
+		WithArgs(int64(42), now).
+		WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(0.0))
 	mock.ExpectCommit()
 
 	result := &service.UsageBillingApplyResult{Applied: true}
@@ -131,9 +156,18 @@ func TestReserveUsageBillingBatchImageBalance_MovesAvailableToFrozen(t *testing.
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	now := time.Date(2026, time.July, 31, 12, 0, 0, 0, time.UTC)
+	expectNoSpendableBalancePackages(mock, now, 42)
 	mock.ExpectQuery(reserveBatchImageHoldSQL).
 		WithArgs(2.5, int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(7.5, 2.5))
+	mock.ExpectExec(`(?s)INSERT INTO balance_package_holds`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(balancePackageLedgerSQL).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(availablePackagesSQL).
+		WithArgs(int64(42), now).
+		WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(0.0))
 	mock.ExpectCommit()
 
 	result, err := reserveUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, HoldAmount: 2.5})
@@ -155,6 +189,8 @@ func TestReserveUsageBillingBatchImageBalance_InsufficientBalance(t *testing.T) 
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	now := time.Date(2026, time.July, 31, 12, 0, 0, 0, time.UTC)
+	expectNoSpendableBalancePackages(mock, now, 42)
 	mock.ExpectQuery(reserveBatchImageHoldSQL).
 		WithArgs(10.0, int64(42)).
 		WillReturnError(sql.ErrNoRows)
@@ -178,6 +214,9 @@ func TestCaptureUsageBillingBatchImageBalance_ReleasesRemainder(t *testing.T) {
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	mock.ExpectQuery(balancePackageHoldExistsSQL).
+		WithArgs("", int64(0)).
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(captureBatchImageHoldSQL).
 		WithArgs(1.0, 0.25, int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0.0))
@@ -217,6 +256,9 @@ func TestReleaseUsageBillingBatchImageBalance_ReturnsFrozenToAvailable(t *testin
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	mock.ExpectQuery(balancePackageHoldExistsSQL).
+		WithArgs("imgbatch_release", int64(7)).
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
 		WithArgs(service.BatchImageHoldRequestID("imgbatch_release"), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
@@ -242,6 +284,9 @@ func TestReleaseUsageBillingBatchImageBalance_SkipsWhenHoldNeverReserved(t *test
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	mock.ExpectQuery(balancePackageHoldExistsSQL).
+		WithArgs("imgbatch_phantom", int64(7)).
+		WillReturnError(sql.ErrNoRows)
 	// dedup 与归档表均无 hold claim：说明该 job 从未成功冻结，
 	// 释放必须跳过，不得从他人冻结资金池中凭空生成余额。
 	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).

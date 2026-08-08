@@ -40,6 +40,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if err != nil {
 		return nil, err
 	}
+	var balancePackagePlan *BalancePackagePlan
+	if req.OrderType == payment.OrderTypeBalancePackage {
+		balancePackagePlan, err = s.validateBalancePackageOrder(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
 		return nil, err
 	}
@@ -58,10 +65,14 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if plan != nil {
 		orderAmount = plan.Price
 		limitAmount = plan.Price
+	} else if balancePackagePlan != nil {
+		orderAmount = balancePackagePlan.Price
+		limitAmount = balancePackagePlan.Price
 	} else if req.OrderType == payment.OrderTypeBalance {
 		orderAmount = calculateCreditedBalance(req.Amount, cfg.BalanceRechargeMultiplier)
 	}
 	feeRate := cfg.RechargeFeeRate
+	feeMode := normalizeRechargeFeeMode(cfg.RechargeFeeMode)
 	methodCurrency := payment.DefaultPaymentCurrency
 	if s.configService != nil {
 		methodCurrency, err = s.configService.ValidateMethodCurrencyConsistency(ctx, req.PaymentType)
@@ -69,7 +80,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 			return nil, err
 		}
 	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderTypeWithMode(limitAmount, feeRate, feeMode, methodCurrency, req.OrderType, cfg.BalancePackageUSDToCNYRate)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +96,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
 	}
 	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderTypeWithMode(limitAmount, feeRate, feeMode, selectedCurrency, req.OrderType, cfg.BalancePackageUSDToCNYRate)
 		if err != nil {
 			return nil, err
 		}
@@ -93,18 +104,18 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if err := validateSelectedCreateOrderAmountCurrency(payAmountStr, sel); err != nil {
 		return nil, err
 	}
-	oauthResp, err := s.maybeBuildWeChatOAuthRequiredResponseForSelection(ctx, req, limitAmount, payAmount, feeRate, sel)
+	oauthResp, err := s.maybeBuildWeChatOAuthRequiredResponseForSelectionWithMode(ctx, req, limitAmount, payAmount, feeRate, feeMode, sel)
 	if err != nil {
 		return nil, err
 	}
 	if oauthResp != nil {
 		return oauthResp, nil
 	}
-	order, err := s.createOrderInTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
+	order, err := s.createOrderInTxWithPackage(ctx, req, user, plan, balancePackagePlan, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
+	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, balancePackagePlan, sel)
 	if err != nil {
 		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
 			SetStatus(OrderStatusFailed).
@@ -115,11 +126,14 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
+	if req.OrderType != payment.OrderTypeBalance && req.OrderType != payment.OrderTypeBalancePackage {
+		return nil, infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance and balance package orders are supported")
+	}
 	if req.OrderType == payment.OrderTypeBalance && cfg.BalanceDisabled {
 		return nil, infraerrors.Forbidden("BALANCE_PAYMENT_DISABLED", "balance recharge has been disabled")
 	}
-	if req.OrderType == payment.OrderTypeSubscription {
-		return s.validateSubOrder(ctx, req)
+	if req.OrderType == payment.OrderTypeBalancePackage {
+		return nil, nil
 	}
 	if math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) || req.Amount <= 0 {
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "amount must be a positive number")
@@ -129,6 +143,17 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 			WithMetadata(map[string]string{"min": fmt.Sprintf("%.2f", cfg.MinAmount), "max": fmt.Sprintf("%.2f", cfg.MaxAmount)})
 	}
 	return nil, nil
+}
+
+func (s *PaymentService) validateBalancePackageOrder(ctx context.Context, req CreateOrderRequest) (*BalancePackagePlan, error) {
+	if req.PlanID <= 0 {
+		return nil, infraerrors.BadRequest("INVALID_INPUT", "balance package order requires a plan")
+	}
+	plan, err := s.configService.GetBalancePackagePlan(ctx, req.PlanID)
+	if err != nil || !plan.ForSale {
+		return nil, infraerrors.NotFound("BALANCE_PACKAGE_PLAN_NOT_AVAILABLE", "balance package plan not found or not for sale")
+	}
+	return plan, nil
 }
 
 func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRequest) (*dbent.SubscriptionPlan, error) {
@@ -150,6 +175,10 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 }
 
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+	return s.createOrderInTxWithPackage(ctx, req, user, plan, nil, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
+}
+
+func (s *PaymentService) createOrderInTxWithPackage(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, balancePackagePlan *BalancePackagePlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
@@ -185,6 +214,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		SetAmount(orderAmount).
 		SetPayAmount(payAmount).
 		SetFeeRate(feeRate).
+		SetFeeMode(normalizeRechargeFeeMode(cfg.RechargeFeeMode)).
 		SetRechargeCode("").
 		SetOutTradeNo(outTradeNo).
 		SetPaymentType(req.PaymentType).
@@ -208,10 +238,23 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	if plan != nil {
 		b.SetPlanID(plan.ID).SetSubscriptionGroupID(plan.GroupID).SetSubscriptionDays(psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit))
+	} else if balancePackagePlan != nil {
+		b.SetPlanID(balancePackagePlan.ID)
 	}
 	order, err := b.Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create order: %w", err)
+	}
+	if balancePackagePlan != nil {
+		if _, err := tx.Client().ExecContext(ctx, `
+			INSERT INTO balance_package_order_snapshots
+				(order_id,plan_id,plan_name,balance_amount,validity_days,validity_unit,daily_limit_usd,weekly_limit_usd,monthly_limit_usd)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		`, order.ID, balancePackagePlan.ID, balancePackagePlan.Name, balancePackagePlan.BalanceAmount,
+			balancePackagePlan.ValidityDays, balancePackagePlan.ValidityUnit,
+			balancePackagePlan.DailyLimitUSD, balancePackagePlan.WeeklyLimitUSD, balancePackagePlan.MonthlyLimitUSD); err != nil {
+			return nil, fmt.Errorf("create balance package order snapshot: %w", err)
+		}
 	}
 	code := fmt.Sprintf("PAY-%d-%d", order.ID, time.Now().UnixNano()%100000)
 	order, err = tx.PaymentOrder.UpdateOneID(order.ID).SetRechargeCode(code).Save(ctx)
@@ -397,7 +440,7 @@ func (s *PaymentService) usesOfficialWxpayVisibleMethod(ctx context.Context) boo
 	return inst.ProviderKey == payment.TypeWxpay
 }
 
-func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *dbent.SubscriptionPlan, sel *payment.InstanceSelection) (*CreateOrderResponse, error) {
+func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *dbent.SubscriptionPlan, balancePackagePlan *BalancePackagePlan, sel *payment.InstanceSelection) (*CreateOrderResponse, error) {
 	prov, err := provider.CreateProvider(sel.ProviderKey, sel.InstanceID, sel.Config)
 	if err != nil {
 		slog.Error("[PaymentService] CreateProvider failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
@@ -413,7 +456,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "provider_misconfigured").
 			WithMetadata(map[string]string{"provider": sel.ProviderKey, "instance_id": sel.InstanceID})
 	}
-	subject := s.buildPaymentSubject(plan, limitAmount, cfg, sel)
+	subject := s.buildPaymentProductSubject(plan, balancePackagePlan, limitAmount, cfg, sel)
 	outTradeNo := order.OutTradeNo
 	canonicalReturnURL, err := CanonicalizeReturnURL(req.ReturnURL, req.SrcHost, req.SrcURL)
 	if err != nil {
@@ -532,10 +575,21 @@ func selectedInstanceSupportedTypes(sel *payment.InstanceSelection) string {
 }
 
 func (s *PaymentService) buildPaymentSubject(plan *dbent.SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+	return s.buildPaymentProductSubject(plan, nil, limitAmount, cfg, sel)
+}
+
+func (s *PaymentService) buildPaymentProductSubject(plan *dbent.SubscriptionPlan, balancePackagePlan *BalancePackagePlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
 	if plan != nil {
 		productName := plan.ProductName
 		if productName == "" {
 			productName = "Sub2API Subscription " + plan.Name
+		}
+		return applyPaymentProductNameAffix(productName, cfg)
+	}
+	if balancePackagePlan != nil {
+		productName := balancePackagePlan.ProductName
+		if productName == "" {
+			productName = "Sub2API Balance Package " + balancePackagePlan.Name
 		}
 		return applyPaymentProductNameAffix(productName, cfg)
 	}
@@ -569,20 +623,28 @@ func applyPaymentProductNameAffix(productName string, cfg *PaymentConfig) string
 }
 
 func (s *PaymentService) maybeBuildWeChatOAuthRequiredResponse(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64) (*CreateOrderResponse, error) {
-	return s.maybeBuildWeChatOAuthRequiredResponseForSelection(ctx, req, amount, payAmount, feeRate, nil)
+	return s.maybeBuildWeChatOAuthRequiredResponseForSelectionWithMode(ctx, req, amount, payAmount, feeRate, RechargeFeeModeMultiplier, nil)
 }
 
 func (s *PaymentService) maybeBuildWeChatOAuthRequiredResponseForSelection(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64, sel *payment.InstanceSelection) (*CreateOrderResponse, error) {
+	return s.maybeBuildWeChatOAuthRequiredResponseForSelectionWithMode(ctx, req, amount, payAmount, feeRate, RechargeFeeModeMultiplier, sel)
+}
+
+func (s *PaymentService) maybeBuildWeChatOAuthRequiredResponseForSelectionWithMode(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64, feeMode string, sel *payment.InstanceSelection) (*CreateOrderResponse, error) {
 	if sel != nil && sel.ProviderKey != "" && sel.ProviderKey != payment.TypeWxpay {
 		return nil, nil
 	}
 	if strings.TrimSpace(req.OpenID) != "" || !req.IsWeChatBrowser || payment.GetBasePaymentType(req.PaymentType) != payment.TypeWxpay {
 		return nil, nil
 	}
-	return s.buildWeChatOAuthRequiredResponse(ctx, req, amount, payAmount, feeRate)
+	return s.buildWeChatOAuthRequiredResponseWithMode(ctx, req, amount, payAmount, feeRate, feeMode)
 }
 
 func (s *PaymentService) buildWeChatOAuthRequiredResponse(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64) (*CreateOrderResponse, error) {
+	return s.buildWeChatOAuthRequiredResponseWithMode(ctx, req, amount, payAmount, feeRate, RechargeFeeModeMultiplier)
+}
+
+func (s *PaymentService) buildWeChatOAuthRequiredResponseWithMode(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64, feeMode string) (*CreateOrderResponse, error) {
 	appID, _, err := s.getWeChatPaymentOAuthCredential(ctx)
 	if err != nil {
 		return nil, err
@@ -600,6 +662,7 @@ func (s *PaymentService) buildWeChatOAuthRequiredResponse(ctx context.Context, r
 		Amount:      amount,
 		PayAmount:   payAmount,
 		FeeRate:     feeRate,
+		FeeMode:     normalizeRechargeFeeMode(feeMode),
 		ResultType:  payment.CreatePaymentResultOAuthRequired,
 		PaymentType: req.PaymentType,
 		OAuth: &payment.WechatOAuthInfo{
@@ -627,10 +690,18 @@ func (s *PaymentService) validateSelectedCreateOrderInstance(ctx context.Context
 }
 
 func calculateCreateOrderPayAmount(limitAmount, feeRate float64, currency string) (string, float64, error) {
+	return calculateCreateOrderPayAmountWithMode(limitAmount, feeRate, RechargeFeeModeMultiplier, currency)
+}
+
+func calculateCreateOrderPayAmountWithMode(limitAmount, feeRate float64, feeMode, currency string) (string, float64, error) {
 	if err := validateCreateOrderAmountCurrency(limitAmount, currency); err != nil {
 		return "", 0, err
 	}
-	payAmountStr := payment.CalculatePayAmountForCurrency(limitAmount, feeRate, currency)
+	payAmountStr := payment.CalculatePayAmountForCurrencyWithMode(limitAmount, feeRate, normalizeRechargeFeeMode(feeMode), currency)
+	if payAmountStr == "" {
+		return "", 0, infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "divisor fee rate must be less than 100").
+			WithMetadata(map[string]string{"currency": currency})
+	}
 	if _, err := payment.AmountToMinorUnit(payAmountStr, currency); err != nil {
 		return "", 0, infraerrors.BadRequest("INVALID_AMOUNT", err.Error()).
 			WithMetadata(map[string]string{"currency": currency})
@@ -644,18 +715,22 @@ func calculateCreateOrderPayAmount(limitAmount, feeRate float64, currency string
 }
 
 func calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate float64, currency, orderType string, usdToCnyRate float64) (string, float64, error) {
-	paymentAmount := limitAmount
-	if orderType == payment.OrderTypeSubscription {
-		paymentAmount = calculateSubscriptionGatewayBaseAmount(limitAmount, usdToCnyRate, currency)
-	}
-	return calculateCreateOrderPayAmount(paymentAmount, feeRate, currency)
+	return calculateCreateOrderPayAmountForOrderTypeWithMode(limitAmount, feeRate, RechargeFeeModeMultiplier, currency, orderType, usdToCnyRate)
 }
 
-// calculateSubscriptionGatewayBaseAmount 计算订阅订单的网关扣款基数。
-// 换算是显式 opt-in：仅当管理员配置了订阅汇率（rate > 0，1 USD = rate CNY）
+func calculateCreateOrderPayAmountForOrderTypeWithMode(limitAmount, feeRate float64, feeMode, currency, orderType string, usdToCnyRate float64) (string, float64, error) {
+	paymentAmount := limitAmount
+	if orderType == payment.OrderTypeBalancePackage {
+		paymentAmount = calculateBalancePackageGatewayBaseAmount(limitAmount, usdToCnyRate, currency)
+	}
+	return calculateCreateOrderPayAmountWithMode(paymentAmount, feeRate, feeMode, currency)
+}
+
+// calculateBalancePackageGatewayBaseAmount 计算余额包订单的网关扣款基数。
+// 换算是显式 opt-in：仅当管理员配置了余额包汇率（rate > 0，1 USD = rate CNY）
 // 且网关币种为 CNY 时，按 price × rate 换算；未配置时保持 price 直付的存量行为。
-func calculateSubscriptionGatewayBaseAmount(amount, usdToCnyRate float64, currency string) float64 {
-	rate := normalizeSubscriptionUSDToCNYRate(usdToCnyRate)
+func calculateBalancePackageGatewayBaseAmount(amount, usdToCnyRate float64, currency string) float64 {
+	rate := normalizeBalancePackageUSDToCNYRate(usdToCnyRate)
 	if rate <= 0 || currency != payment.DefaultPaymentCurrency {
 		return amount
 	}
@@ -735,6 +810,7 @@ func buildCreateOrderResponse(order *dbent.PaymentOrder, req CreateOrderRequest,
 		Amount:       order.Amount,
 		PayAmount:    payAmount,
 		FeeRate:      order.FeeRate,
+		FeeMode:      normalizeRechargeFeeMode(order.FeeMode),
 		Status:       OrderStatusPending,
 		ResultType:   resultType,
 		PaymentType:  req.PaymentType,

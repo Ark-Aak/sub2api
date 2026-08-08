@@ -31,7 +31,9 @@ func RegisterPaymentRoutes(
 	{
 		authenticated.GET("/config", paymentHandler.GetPaymentConfig)
 		authenticated.GET("/checkout-info", paymentHandler.GetCheckoutInfo)
-		authenticated.GET("/plans", paymentHandler.GetPlans)
+		authenticated.GET("/balance-package-plans", paymentHandler.GetBalancePackagePlans)
+		authenticated.GET("/balance-packages", paymentHandler.GetMyBalancePackages)
+		authenticated.GET("/balance-packages/summary", paymentHandler.GetMyBalancePackageSummary)
 		authenticated.GET("/limits", paymentHandler.GetLimits)
 
 		orders := authenticated.Group("/orders")
@@ -92,13 +94,24 @@ func RegisterPaymentRoutes(
 			adminOrders.POST("/:id/refund/query", adminPaymentHandler.QueryAndFinalizeRefund)
 		}
 
-		// Subscription Plans
-		plans := adminGroup.Group("/plans")
+		balancePackagePlans := adminGroup.Group("/balance-package-plans")
 		{
-			plans.GET("", adminPaymentHandler.ListPlans)
-			plans.POST("", adminPaymentHandler.CreatePlan)
-			plans.PUT("/:id", adminPaymentHandler.UpdatePlan)
-			plans.DELETE("/:id", adminPaymentHandler.DeletePlan)
+			balancePackagePlans.GET("", adminPaymentHandler.ListBalancePackagePlans)
+			balancePackagePlans.POST("", adminPaymentHandler.CreateBalancePackagePlan)
+			balancePackagePlans.PUT("/:id", adminPaymentHandler.UpdateBalancePackagePlan)
+			balancePackagePlans.DELETE("/:id", adminPaymentHandler.DeleteBalancePackagePlan)
+		}
+
+		adminGroup.GET("/balance-packages", adminPaymentHandler.ListBalancePackages)
+
+		userBalancePackages := adminGroup.Group("/user-balance-packages")
+		{
+			userBalancePackages.GET("", adminPaymentHandler.ListUserBalancePackages)
+			userBalancePackages.POST("", adminPaymentHandler.GrantUserBalancePackage)
+			userBalancePackages.POST("/:id/reset-usage", adminPaymentHandler.ResetUserBalancePackageUsage)
+			userBalancePackages.POST("/:id/update-expiry", adminPaymentHandler.UpdateUserBalancePackageExpiry)
+			userBalancePackages.POST("/:id/void", adminPaymentHandler.VoidUserBalancePackage)
+			userBalancePackages.POST("/:id/restore", adminPaymentHandler.RestoreUserBalancePackage)
 		}
 
 		// Provider Instances

@@ -161,3 +161,37 @@ func TestCalculatePayAmountForCurrency(t *testing.T) {
 		})
 	}
 }
+
+func TestCalculatePayAmountForCurrencyWithDivisorMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		amount   float64
+		feeRate  float64
+		currency string
+		expected string
+	}{
+		{name: "one percent cny gross up", amount: 100, feeRate: 1, currency: "CNY", expected: "101.02"},
+		{name: "one percent usd gross up", amount: 100, feeRate: 1, currency: "USD", expected: "101.02"},
+		{name: "zero decimal currency", amount: 100, feeRate: 1, currency: "JPY", expected: "102"},
+		{name: "three decimal currency", amount: 12.345, feeRate: 1, currency: "KWD", expected: "12.470"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := CalculatePayAmountForCurrencyWithMode(tt.amount, tt.feeRate, "divisor", tt.currency)
+			if got != tt.expected {
+				t.Fatalf("CalculatePayAmountForCurrencyWithMode(%v, %v, divisor, %q) = %q, want %q", tt.amount, tt.feeRate, tt.currency, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestCalculatePayAmountForCurrencyWithDivisorModeRejectsHundredPercent(t *testing.T) {
+	t.Parallel()
+
+	if got := CalculatePayAmountForCurrencyWithMode(100, 100, "divisor", "CNY"); got != "" {
+		t.Fatalf("100%% divisor fee = %q, want an invalid empty amount", got)
+	}
+}

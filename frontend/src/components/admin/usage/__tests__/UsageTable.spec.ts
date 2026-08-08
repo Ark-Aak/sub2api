@@ -69,6 +69,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.request_id">
         <slot name="cell-model" :row="row" :value="row.model" />
+        <slot name="cell-api_key" :row="row" />
         <slot name="cell-billing_mode" :row="row" />
         <slot name="cell-tokens" :row="row" />
         <slot name="cell-cost" :row="row" />
@@ -150,6 +151,40 @@ describe('admin UsageTable tooltip', () => {
 
     expect(wrapper.findAll('[data-testid="long-context-billing-marker"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="long-context-billing-marker"]').text()).toBe('x2')
+  })
+
+  it('marks online image usage by server source and never by API key name', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            request_id: 'req-online-image',
+            usage_source: 'online_image',
+            api_key: { name: 'Managed browser identity' },
+          },
+          {
+            ...baseImageRow,
+            request_id: 'req-user-key-same-name',
+            usage_source: 'api',
+            api_key: { name: '在线生图' },
+          },
+        ],
+        loading: false,
+        columns: [],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.findAll('[data-testid="online-image-source-badge"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('在线生图')
   })
 
   it('shows service tier and billing breakdown in cost tooltip', async () => {
@@ -264,7 +299,7 @@ describe('admin UsageTable tooltip', () => {
         image_size_source: 'output',
         image_size_breakdown: { '4K': 1 },
       },
-      expected: ['4K', 'Upstream output', '1024x1024', '3840x2160', '4K x 1'],
+      expected: ['8.29M px', '4K', 'Upstream output', '1024x1024', '4K x 1'],
     },
     {
       name: 'input-sourced row',

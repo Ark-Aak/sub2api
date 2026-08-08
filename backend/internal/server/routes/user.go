@@ -95,6 +95,14 @@ func RegisterUserRoutes(
 			channels.GET("/available", h.AvailableChannel.List)
 		}
 
+		onlineImages := authenticated.Group("/online-images")
+		{
+			onlineImages.GET("/models", h.OnlineImage.Models)
+			onlineImages.POST("/estimate", h.OnlineImage.Estimate)
+			onlineImages.POST("/generations", h.OnlineImage.Generate)
+			onlineImages.GET("/tasks/:task_id", h.OnlineImage.Task)
+		}
+
 		// 使用记录（聚合统计属重查询，叠加更严格的按用户限流）
 		usage := authenticated.Group("/usage")
 		usage.Use(panelRateLimiter.Heavy())
@@ -124,15 +132,6 @@ func RegisterUserRoutes(
 		{
 			redeem.POST("", h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
-		}
-
-		// 用户订阅
-		subscriptions := authenticated.Group("/subscriptions")
-		{
-			subscriptions.GET("", h.Subscription.List)
-			subscriptions.GET("/active", h.Subscription.GetActive)
-			subscriptions.GET("/progress", h.Subscription.GetProgress)
-			subscriptions.GET("/summary", h.Subscription.GetSummary)
 		}
 
 		// 渠道监控（用户只读）

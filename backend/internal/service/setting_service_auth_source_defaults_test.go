@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -75,7 +74,7 @@ func TestSettingService_GetAuthSourceDefaultSettings_ParsesValuesAndDefaults(t *
 	require.NoError(t, err)
 	require.Equal(t, 12.5, got.Email.Balance)
 	require.Equal(t, 7, got.Email.Concurrency)
-	require.Equal(t, []DefaultSubscriptionSetting{{GroupID: 11, ValidityDays: 30}}, got.Email.Subscriptions)
+	require.Empty(t, got.Email.Subscriptions)
 	require.False(t, got.Email.GrantOnSignup)
 	require.False(t, got.Email.GrantOnFirstBind)
 	require.Equal(t, 0.0, got.LinuxDo.Balance)
@@ -132,7 +131,5 @@ func TestSettingService_UpdateAuthSourceDefaultSettings_PersistsAllKeys(t *testi
 	require.Equal(t, "true", repo.updates[SettingKeyAuthSourceDefaultEmailGrantOnFirstBind])
 	require.Equal(t, "true", repo.updates[SettingKeyForceEmailOnThirdPartySignup])
 
-	var got []DefaultSubscriptionSetting
-	require.NoError(t, json.Unmarshal([]byte(repo.updates[SettingKeyAuthSourceDefaultWeChatSubscriptions]), &got))
-	require.Equal(t, []DefaultSubscriptionSetting{{GroupID: 24, ValidityDays: 90}}, got)
+	require.Equal(t, "[]", repo.updates[SettingKeyAuthSourceDefaultWeChatSubscriptions])
 }

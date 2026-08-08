@@ -316,9 +316,11 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 
 	// 尝试从缓存读取
 	balance, err := s.cache.GetUserBalance(ctx, userID)
-	if err == nil {
+	if err == nil && balance > 0 {
 		return balance, nil
 	}
+	// Cached zero may belong to a package window that has just reset. Treat it
+	// as a miss so eligibility recovers at the boundary without waiting for TTL.
 
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
@@ -354,7 +356,15 @@ func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID i
 	if err != nil {
 		return 0, fmt.Errorf("get user balance: %w", err)
 	}
-	return user.Balance, nil
+	available := user.Balance
+	if loader, ok := s.userRepo.(BalancePackageBalanceLoader); ok {
+		packageAmount, err := loader.GetAvailableBalancePackageAmount(ctx, userID)
+		if err != nil {
+			return 0, fmt.Errorf("get balance package availability: %w", err)
+		}
+		available += packageAmount
+	}
+	return available, nil
 }
 
 // setBalanceCache 设置余额缓存

@@ -187,6 +187,26 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 	return imageTaskToPublic(task), nil
 }
 
+// GetForUser is used by JWT-authenticated panel flows whose managed API key is
+// an implementation detail. Random task IDs and the user ownership check keep
+// tasks private without exposing the managed key ID to the browser.
+func (s *ImageTaskService) GetForUser(ctx context.Context, userID int64, id string) (*ImageTask, error) {
+	if s == nil || s.store == nil {
+		return nil, ErrImageTaskUnavailable
+	}
+	task, err := s.store.Get(ctx, strings.TrimSpace(id))
+	if err != nil {
+		if errors.Is(err, ErrImageTaskNotFound) {
+			return nil, ErrImageTaskNotFound
+		}
+		return nil, ErrImageTaskUnavailable.WithCause(err)
+	}
+	if userID <= 0 || task.UserID != userID {
+		return nil, ErrImageTaskNotFound
+	}
+	return imageTaskToPublic(task), nil
+}
+
 func (s *ImageTaskService) Complete(ctx context.Context, id string, statusCode int, result json.RawMessage) error {
 	if !json.Valid(result) {
 		return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response"))

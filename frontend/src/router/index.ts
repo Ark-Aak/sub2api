@@ -229,6 +229,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/online-images',
+    name: 'OnlineImages',
+    component: () => import('@/views/user/OnlineImagesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Online Images',
+      titleKey: 'onlineImage.title',
+      descriptionKey: 'onlineImage.description'
+    }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
@@ -291,13 +303,24 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/subscriptions',
     name: 'Subscriptions',
-    component: () => import('@/views/user/SubscriptionsView.vue'),
+    redirect: { path: '/purchase', query: { tab: 'balance_package' } },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Subscription Packages',
+      titleKey: 'payment.tabBalancePackage'
+    }
+  },
+  {
+    path: '/balance-packages',
+    name: 'BalancePackages',
+    component: () => import('@/views/user/BalancePackagesView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
       title: 'My Subscriptions',
-      titleKey: 'userSubscriptions.title',
-      descriptionKey: 'userSubscriptions.description'
+      titleKey: 'balancePackages.title',
+      descriptionKey: 'balancePackages.description'
     }
   },
   {
@@ -503,13 +526,12 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/admin/subscriptions',
     name: 'AdminSubscriptions',
-    component: () => import('@/views/admin/SubscriptionsView.vue'),
+    redirect: '/admin/orders/plans',
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Subscription Management',
-      titleKey: 'admin.subscriptions.title',
-      descriptionKey: 'admin.subscriptions.description'
+      title: 'Subscription Package Management',
+      titleKey: 'payment.admin.balancePackages'
     }
   },
   {
@@ -696,8 +718,21 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Subscription Plans',
+      title: 'Subscription Packages',
       titleKey: 'nav.paymentPlans',
+      requiresPayment: true
+    }
+  },
+  {
+    path: '/admin/orders/user-balance-packages',
+    name: 'AdminUserBalancePackages',
+    component: () => import('@/views/admin/orders/AdminUserBalancePackagesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'User Subscriptions',
+      titleKey: 'nav.userBalancePackages',
+      descriptionKey: 'admin.users.balancePackages.pageDescription',
       requiresPayment: true
     }
   },

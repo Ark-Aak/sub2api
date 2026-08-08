@@ -247,6 +247,8 @@ func defaultModelsListCandidateIDs(platform string) []string {
 		return ids
 	case PlatformGrok:
 		return xai.DefaultModelIDs()
+	case PlatformNovelAI:
+		return NovelAIModelIDs()
 	case PlatformComposite:
 		return compositeDefaultModelsListCandidateIDs()
 	default:
@@ -261,13 +263,13 @@ func defaultModelsListCandidateIDs(platform string) []string {
 func defaultAllowImageGenerationForPlatform(platform string) bool {
 	// Grok image and video generation routes share the legacy image-generation gate.
 	// Older clients send the false zero value, so Grok groups must default enabled.
-	return platform == PlatformGrok
+	return platform == PlatformGrok || platform == PlatformNovelAI
 }
 
 func compositeDefaultModelsListCandidateIDs() []string {
 	seen := make(map[string]struct{})
 	ids := make([]string, 0)
-	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok} {
+	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformNovelAI} {
 		for _, id := range defaultModelsListCandidateIDs(platform) {
 			if _, ok := seen[id]; ok {
 				continue
@@ -296,6 +298,9 @@ func groupSupportsOAuthOnlyFilter(platform string) bool {
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
+	if input.SubscriptionType == SubscriptionTypeSubscription {
+		return nil, infraerrors.BadRequest("SUBSCRIPTION_RETIRED", "subscription groups have been replaced by balance packages")
+	}
 	if input.RateMultiplier <= 0 {
 		return nil, errors.New("rate_multiplier must be > 0")
 	}
@@ -327,6 +332,20 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	imagePrice1K := normalizePrice(input.ImagePrice1K)
 	imagePrice2K := normalizePrice(input.ImagePrice2K)
 	imagePrice4K := normalizePrice(input.ImagePrice4K)
+	novelAIPricePerAnlas := defaultNovelAIPricePerAnlas
+	if input.NovelAIPricePerAnlas != nil {
+		if *input.NovelAIPricePerAnlas < 0 {
+			return nil, errors.New("novelai_price_per_anlas must be >= 0")
+		}
+		novelAIPricePerAnlas = *input.NovelAIPricePerAnlas
+	}
+	novelAIBaseFee := defaultNovelAIBaseFee
+	if input.NovelAIBaseFee != nil {
+		if *input.NovelAIBaseFee < 0 {
+			return nil, errors.New("novelai_base_fee must be >= 0")
+		}
+		novelAIBaseFee = *input.NovelAIBaseFee
+	}
 	videoPrice480P := normalizePrice(input.VideoPrice480P)
 	videoPrice720P := normalizePrice(input.VideoPrice720P)
 	videoPrice1080P := normalizePrice(input.VideoPrice1080P)
@@ -459,6 +478,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ImagePrice1K:                    imagePrice1K,
 		ImagePrice2K:                    imagePrice2K,
 		ImagePrice4K:                    imagePrice4K,
+		NovelAIPricePerAnlas:            novelAIPricePerAnlas,
+		NovelAIBaseFee:                  novelAIBaseFee,
 		VideoPrice480P:                  videoPrice480P,
 		VideoPrice720P:                  videoPrice720P,
 		VideoPrice1080P:                 videoPrice1080P,
@@ -607,6 +628,9 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 }
 
 func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *UpdateGroupInput) (*Group, error) {
+	if input.SubscriptionType == SubscriptionTypeSubscription {
+		return nil, infraerrors.BadRequest("SUBSCRIPTION_RETIRED", "subscription groups have been replaced by balance packages")
+	}
 	group, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -716,6 +740,18 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ImagePrice4K != nil {
 		group.ImagePrice4K = normalizePrice(input.ImagePrice4K)
+	}
+	if input.NovelAIPricePerAnlas != nil {
+		if *input.NovelAIPricePerAnlas < 0 {
+			return nil, errors.New("novelai_price_per_anlas must be >= 0")
+		}
+		group.NovelAIPricePerAnlas = *input.NovelAIPricePerAnlas
+	}
+	if input.NovelAIBaseFee != nil {
+		if *input.NovelAIBaseFee < 0 {
+			return nil, errors.New("novelai_base_fee must be >= 0")
+		}
+		group.NovelAIBaseFee = *input.NovelAIBaseFee
 	}
 	if input.VideoPrice480P != nil {
 		group.VideoPrice480P = normalizePrice(input.VideoPrice480P)
@@ -1042,17 +1078,10 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
-		// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
+		// Legacy subscription groups are retired even if a stale row still exists
+		// before migration 192 is applied.
 		if group.IsSubscriptionType() {
-			if s.userSubRepo == nil {
-				return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
-			}
-			if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
-				if errors.Is(err, ErrSubscriptionNotFound) {
-					return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
-				}
-				return nil, err
-			}
+			return nil, infraerrors.BadRequest("SUBSCRIPTION_RETIRED", "subscription groups have been replaced by balance packages")
 		}
 
 		gid := *groupID

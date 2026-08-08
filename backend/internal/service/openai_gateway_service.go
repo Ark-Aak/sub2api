@@ -258,8 +258,11 @@ type OpenAIForwardResult struct {
 	ImageOutputSizes      []string
 	ImageSizeSource       string
 	ImageSizeBreakdown    map[string]int
-	VideoCount            int
-	VideoResolution       string
+	// NovelAIAnlas is non-nil for successful NovelAI image requests. A pointer
+	// is required because an active Opus subscription can make 0 a valid usage.
+	NovelAIAnlas    *int
+	VideoCount      int
+	VideoResolution string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
@@ -1166,6 +1169,13 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 		}
 		return accessToken, "oauth", nil
 	case AccountTypeAPIKey:
+		if account.Platform == PlatformNovelAI {
+			token := account.GetNovelAIToken()
+			if token == "" {
+				return "", "", errors.New("NovelAI token not found in credentials")
+			}
+			return token, "apikey", nil
+		}
 		if account.Platform == PlatformGrok {
 			apiKey := strings.TrimSpace(account.GetCredential("api_key"))
 			if apiKey == "" {

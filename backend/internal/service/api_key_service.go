@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"sort"
@@ -122,6 +123,10 @@ type APIKeyRepository interface {
 
 type apiKeyAllByUserIDLister interface {
 	ListAllByUserID(ctx context.Context, userID int64, filters APIKeyListFilters) ([]APIKey, error)
+}
+
+type onlineImageManagedAPIKeyCreator interface {
+	CreateOnlineImageManagedAPIKey(ctx context.Context, key *APIKey) error
 }
 
 // APIKeyRateLimitData holds rate limit usage and window state for an API key.
@@ -255,7 +260,6 @@ type APIKeyService struct {
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository
-	userSubRepo               UserSubscriptionRepository
 	userGroupRateRepo         UserGroupRateRepository
 	cache                     APIKeyCache
 	rateLimitCacheInvalid     RateLimitCacheInvalidator // optional: invalidate Redis rate limit cache
@@ -278,6 +282,27 @@ type APIKeyService struct {
 	authInvalidationFailures  atomic.Uint64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
 	lastUsedTouchSF           singleflight.Group
+}
+
+// HasSpendableBalance keeps API-key authentication compatible with balance
+// packages. The common case (positive permanent balance) stays allocation-free
+// and does not query the package table.
+func (s *APIKeyService) HasSpendableBalance(ctx context.Context, user *User) (bool, error) {
+	if user == nil {
+		return false, ErrUserNotFound
+	}
+	if user.Balance > 0 {
+		return true, nil
+	}
+	loader, ok := s.userRepo.(BalancePackageBalanceLoader)
+	if !ok {
+		return false, nil
+	}
+	available, err := loader.GetAvailableBalancePackageAmount(ctx, user.ID)
+	if err != nil {
+		return false, err
+	}
+	return available > 0, nil
 }
 
 type APIKeyAuthLookupMetrics struct {
@@ -304,7 +329,7 @@ func NewAPIKeyService(
 	apiKeyRepo APIKeyRepository,
 	userRepo UserRepository,
 	groupRepo GroupRepository,
-	userSubRepo UserSubscriptionRepository,
+	_ UserSubscriptionRepository,
 	userGroupRateRepo UserGroupRateRepository,
 	cache APIKeyCache,
 	cfg *config.Config,
@@ -313,7 +338,6 @@ func NewAPIKeyService(
 		apiKeyRepo:        apiKeyRepo,
 		userRepo:          userRepo,
 		groupRepo:         groupRepo,
-		userSubRepo:       userSubRepo,
 		userGroupRateRepo: userGroupRateRepo,
 		cache:             cache,
 		cfg:               cfg,
@@ -413,16 +437,13 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 	_ = s.cache.IncrementCreateAttemptCount(ctx, userID)
 }
 
-// canUserBindGroup 检查用户是否可以绑定指定分组
-// 对于订阅类型分组：检查用户是否有有效订阅
-// 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
+// canUserBindGroup checks whether a user may bind a standard group.
+// Legacy subscription groups are retired and can never be newly bound.
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
-	// 订阅类型分组：需要有效订阅
+	_ = ctx
 	if group.IsSubscriptionType() {
-		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
-		return err == nil // 有有效订阅则允许
+		return false
 	}
-	// 标准类型分组：使用原有逻辑
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
@@ -501,6 +522,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		UserID:      userID,
 		Key:         key,
 		Name:        html.EscapeString(req.Name),
+		Purpose:     APIKeyPurposeUser,
 		GroupID:     req.GroupID,
 		Status:      StatusActive,
 		IPWhitelist: req.IPWhitelist,
@@ -659,10 +681,11 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
-	s.compileAPIKeyIPRules(apiKey)
-	if apiKey != nil {
-		apiKey.CurrentConcurrency = s.currentConcurrencyForAPIKey(ctx, apiKey.ID)
+	if apiKey == nil || apiKey.IsManaged() {
+		return nil, ErrAPIKeyNotFound
 	}
+	s.compileAPIKeyIPRules(apiKey)
+	apiKey.CurrentConcurrency = s.currentConcurrencyForAPIKey(ctx, apiKey.ID)
 	return apiKey, nil
 }
 
@@ -731,6 +754,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
+	}
+	if apiKey.IsManaged() {
+		return nil, ErrAPIKeyNotFound
 	}
 
 	// 验证 IP 白名单格式
@@ -878,14 +904,17 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 // Delete 删除API Key
 func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) error {
-	key, ownerID, err := s.apiKeyRepo.GetKeyAndOwnerID(ctx, id)
+	apiKey, err := s.apiKeyRepo.GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get api key: %w", err)
 	}
 
 	// 验证当前用户是否为该 API Key 的所有者
-	if ownerID != userID {
+	if apiKey.UserID != userID {
 		return ErrInsufficientPerms
+	}
+	if apiKey.IsManaged() {
+		return ErrAPIKeyNotFound
 	}
 
 	// 事务内:写审计 + 软删除(tombstone)。
@@ -897,10 +926,75 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	if s.cache != nil {
 		_ = s.cache.DeleteCreateAttemptCount(ctx, userID)
 	}
-	s.InvalidateAuthCacheByKey(ctx, key)
+	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	s.lastUsedTouchL1.Delete(id)
 
 	return nil
+}
+
+// GetOrCreateOnlineImageAPIKey returns a server-managed identity for one user
+// and group. The credential is never returned by public key-management APIs.
+func (s *APIKeyService) GetOrCreateOnlineImageAPIKey(ctx context.Context, userID, groupID int64) (*APIKey, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("get user: %w", err)
+	}
+	group, err := s.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("get group: %w", err)
+	}
+	if !group.IsActive() || !group.AllowImageGeneration || !s.canUserBindGroup(ctx, user, group) {
+		return nil, ErrGroupNotAllowed
+	}
+
+	find := func() (*APIKey, error) {
+		lister, ok := s.apiKeyRepo.(apiKeyAllByUserIDLister)
+		if !ok {
+			return nil, errors.New("repository does not support managed API key lookup")
+		}
+		keys, listErr := lister.ListAllByUserID(ctx, userID, APIKeyListFilters{
+			GroupID:        &groupID,
+			IncludeManaged: true,
+		})
+		if listErr != nil {
+			return nil, listErr
+		}
+		for i := range keys {
+			if NormalizeAPIKeyPurpose(keys[i].Purpose) == APIKeyPurposeOnlineImage {
+				return s.GetByKey(ctx, keys[i].Key)
+			}
+		}
+		return nil, nil
+	}
+
+	if existing, findErr := find(); findErr != nil || existing != nil {
+		return existing, findErr
+	}
+	key, err := s.GenerateKey()
+	if err != nil {
+		return nil, fmt.Errorf("generate managed key: %w", err)
+	}
+	managed := &APIKey{
+		UserID:  userID,
+		Key:     key,
+		Name:    "在线生图",
+		Purpose: APIKeyPurposeOnlineImage,
+		GroupID: &groupID,
+		Status:  StatusActive,
+	}
+	creator, ok := s.apiKeyRepo.(onlineImageManagedAPIKeyCreator)
+	if !ok {
+		return nil, errors.New("repository does not support managed API key creation")
+	}
+	if err := creator.CreateOnlineImageManagedAPIKey(ctx, managed); err != nil {
+		// A concurrent request may have won the partial unique-index race.
+		if existing, findErr := find(); findErr == nil && existing != nil {
+			return existing, nil
+		}
+		return nil, fmt.Errorf("create managed API key: %w", err)
+	}
+	s.InvalidateAuthCacheByKey(ctx, managed.Key)
+	return s.GetByKey(ctx, managed.Key)
 }
 
 // ValidateKey 验证API Key是否有效（用于认证中间件）
@@ -976,10 +1070,7 @@ func (s *APIKeyService) IncrementUsage(ctx context.Context, keyID int64) error {
 	return nil
 }
 
-// GetAvailableGroups 获取用户有权限绑定的分组列表
-// 返回用户可以选择的分组：
-// - 标准类型分组：公开的（非专属）或用户被明确允许的
-// - 订阅类型分组：用户有有效订阅的
+// GetAvailableGroups returns active standard groups that the user may bind.
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
 	// 获取用户信息
 	user, err := s.userRepo.GetByID(ctx, userID)
@@ -993,22 +1084,10 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
-	// 获取用户的所有有效订阅
-	activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list active subscriptions: %w", err)
-	}
-
-	// 构建订阅分组 ID 集合
-	subscribedGroupIDs := make(map[int64]bool)
-	for _, sub := range activeSubscriptions {
-		subscribedGroupIDs[sub.GroupID] = true
-	}
-
 	// 过滤出用户有权限的分组
 	availableGroups := make([]Group, 0)
 	for _, group := range allGroups {
-		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
+		if s.canUserBindGroupInternal(user, &group) {
 			availableGroups = append(availableGroups, group)
 		}
 	}
@@ -1016,11 +1095,9 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	return availableGroups, nil
 }
 
-// canUserBindGroupInternal 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
-func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
-	// 订阅类型分组：需要有效订阅
+func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group) bool {
 	if group.IsSubscriptionType() {
-		return subscribedGroupIDs[group.ID]
+		return false
 	}
 	// 标准类型分组：使用原有逻辑
 	return user.CanBindGroup(group.ID, group.IsExclusive)

@@ -73,3 +73,33 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 	require.NotNil(t, got.Group)
 	require.Equal(t, group.MessagesDispatchModelConfig, got.Group.MessagesDispatchModelConfig)
 }
+
+func TestAPIKeyRepository_GetByKeyForAuth_PreservesNovelAIAnlasPrices_SQLite(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	ctx := context.Background()
+	user := mustCreateAPIKeyRepoUser(t, ctx, client, "getbykey-auth-novelai-prices@test.com")
+	pricePerAnlas, baseFee := 0.011, 0.022
+
+	group, err := client.Group.Create().
+		SetName("g-auth-novelai-prices").
+		SetPlatform(service.PlatformNovelAI).
+		SetStatus(service.StatusActive).
+		SetSubscriptionType(service.SubscriptionTypeStandard).
+		SetRateMultiplier(1).
+		SetNovelaiPricePerAnlas(pricePerAnlas).
+		SetNovelaiBaseFee(baseFee).
+		Save(ctx)
+	require.NoError(t, err)
+
+	key := &service.APIKey{
+		UserID: user.ID, Key: "sk-getbykey-auth-novelai-prices",
+		Name: "NovelAI Price Key", GroupID: &group.ID, Status: service.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, key))
+
+	got, err := repo.GetByKeyForAuth(ctx, key.Key)
+	require.NoError(t, err)
+	require.NotNil(t, got.Group)
+	require.Equal(t, pricePerAnlas, got.Group.NovelAIPricePerAnlas)
+	require.Equal(t, baseFee, got.Group.NovelAIBaseFee)
+}

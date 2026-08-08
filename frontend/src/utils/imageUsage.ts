@@ -54,6 +54,17 @@ type ImageUsageRow = Pick<
 
 const trimmed = (value: string | null | undefined): string => value?.trim() ?? ''
 
+const formatCompactPixels = (size: string): string => {
+  const match = size.match(/^\s*(\d+)\s*x\s*(\d+)\s*$/i)
+  if (!match) return ''
+  const pixels = Number(match[1]) * Number(match[2])
+  if (!Number.isSafeInteger(pixels) || pixels <= 0) return ''
+
+  const divisor = pixels >= 1_000_000 ? 1_000_000 : 1_000
+  const unit = pixels >= 1_000_000 ? 'M' : 'K'
+  return `${Number((pixels / divisor).toFixed(2))}${unit} px`
+}
+
 export const formatImageBillingSize = (row: ImageUsageRow | null | undefined, t: Translate): string => {
   const size = trimmed(row?.image_size)
   if (!size) {
@@ -72,7 +83,15 @@ export const formatImageInputSize = (row: ImageUsageRow | null | undefined, t: T
 
 export const formatImageOutputSize = (row: ImageUsageRow | null | undefined, t: Translate): string => {
   const size = trimmed(row?.image_output_size)
-  return size || t('usage.imageSizeUnknown')
+  return formatCompactPixels(size) || (size ? size : t('usage.imageSizeUnknown'))
+}
+
+export const formatImageSummarySize = (row: ImageUsageRow | null | undefined, t: Translate): string => {
+  const outputPixels = formatCompactPixels(trimmed(row?.image_output_size))
+  if (outputPixels) return outputPixels
+  const inputPixels = formatCompactPixels(trimmed(row?.image_input_size))
+  if (inputPixels) return inputPixels
+  return formatImageBillingSize(row, t)
 }
 
 export const formatImageSizeSource = (row: ImageUsageRow | null | undefined, t: Translate): string => {

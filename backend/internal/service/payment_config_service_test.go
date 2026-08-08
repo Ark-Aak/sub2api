@@ -119,6 +119,9 @@ func TestParsePaymentConfig(t *testing.T) {
 		if cfg.AlipayMobilePrecreateDeepLink {
 			t.Fatal("expected AlipayMobilePrecreateDeepLink=false by default")
 		}
+		if cfg.RechargeFeeMode != RechargeFeeModeMultiplier {
+			t.Fatalf("RechargeFeeMode = %q, want %q", cfg.RechargeFeeMode, RechargeFeeModeMultiplier)
+		}
 	})
 
 	t.Run("all values populated", func(t *testing.T) {
@@ -132,6 +135,7 @@ func TestParsePaymentConfig(t *testing.T) {
 			SettingMaxPendingOrders:              "5",
 			SettingEnabledPaymentTypes:           "alipay,wxpay,stripe",
 			SettingBalancePayDisabled:            "true",
+			SettingRechargeFeeMode:               "divisor",
 			SettingLoadBalanceStrategy:           "least_amount",
 			SettingProductNamePrefix:             "PRE",
 			SettingProductNameSuffix:             "SUF",
@@ -165,6 +169,9 @@ func TestParsePaymentConfig(t *testing.T) {
 		}
 		if !cfg.BalanceDisabled {
 			t.Fatal("expected BalanceDisabled=true")
+		}
+		if cfg.RechargeFeeMode != RechargeFeeModeDivisor {
+			t.Fatalf("RechargeFeeMode = %q, want %q", cfg.RechargeFeeMode, RechargeFeeModeDivisor)
 		}
 		if cfg.LoadBalanceStrategy != "least_amount" {
 			t.Fatalf("LoadBalanceStrategy = %q, want %q", cfg.LoadBalanceStrategy, "least_amount")
@@ -470,6 +477,89 @@ func TestUpdatePaymentConfig_PersistsVisibleMethodRouting(t *testing.T) {
 	}
 }
 
+func TestUpdatePaymentConfigValidatesRechargeFeeMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		values  map[string]string
+		req     UpdatePaymentConfigRequest
+		wantErr bool
+	}{
+		{
+			name: "persists divisor mode and rate",
+			req: UpdatePaymentConfigRequest{
+				RechargeFeeMode: paymentConfigStrPtr(RechargeFeeModeDivisor),
+				RechargeFeeRate: paymentConfigFloatPtr(1),
+			},
+		},
+		{
+			name: "rejects unknown mode",
+			req: UpdatePaymentConfigRequest{
+				RechargeFeeMode: paymentConfigStrPtr("gross-up"),
+			},
+			wantErr: true,
+		},
+		{
+			name: "rejects explicit divisor at one hundred percent",
+			req: UpdatePaymentConfigRequest{
+				RechargeFeeMode: paymentConfigStrPtr(RechargeFeeModeDivisor),
+				RechargeFeeRate: paymentConfigFloatPtr(100),
+			},
+			wantErr: true,
+		},
+		{
+			name: "rate-only patch respects persisted divisor mode",
+			values: map[string]string{
+				SettingRechargeFeeMode: RechargeFeeModeDivisor,
+				SettingRechargeFeeRate: "1",
+			},
+			req: UpdatePaymentConfigRequest{
+				RechargeFeeRate: paymentConfigFloatPtr(100),
+			},
+			wantErr: true,
+		},
+		{
+			name: "mode-only patch respects persisted rate",
+			values: map[string]string{
+				SettingRechargeFeeRate: "100",
+			},
+			req: UpdatePaymentConfigRequest{
+				RechargeFeeMode: paymentConfigStrPtr(RechargeFeeModeDivisor),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			repo := &paymentConfigSettingRepoStub{values: tt.values}
+			svc := &PaymentConfigService{settingRepo: repo}
+			err := svc.UpdatePaymentConfig(context.Background(), tt.req)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected validation error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UpdatePaymentConfig returned error: %v", err)
+			}
+			if repo.values[SettingRechargeFeeMode] != RechargeFeeModeDivisor {
+				t.Fatalf("stored fee mode = %q, want divisor", repo.values[SettingRechargeFeeMode])
+			}
+			if repo.values[SettingRechargeFeeRate] != "1.00" {
+				t.Fatalf("stored fee rate = %q, want 1.00", repo.values[SettingRechargeFeeRate])
+			}
+		})
+	}
+}
+
 func paymentConfigStrPtr(value string) *string {
+	return &value
+}
+
+func paymentConfigFloatPtr(value float64) *float64 {
 	return &value
 }

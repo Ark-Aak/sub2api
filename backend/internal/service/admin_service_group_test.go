@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
@@ -1272,7 +1273,7 @@ func TestAdminService_CreateGroup_InvalidRequestFallbackRejectsSubscription(t *t
 		FallbackGroupIDOnInvalidRequest: &fallbackID,
 	})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "subscription groups cannot set invalid request fallback")
+	require.Equal(t, "SUBSCRIPTION_RETIRED", infraerrors.Reason(err))
 	require.Nil(t, repo.created)
 }
 
@@ -1438,7 +1439,7 @@ func TestAdminService_UpdateGroup_InvalidRequestFallbackSubscriptionMismatch(t *
 		SubscriptionType: SubscriptionTypeSubscription,
 	})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "subscription groups cannot set invalid request fallback")
+	require.Equal(t, "SUBSCRIPTION_RETIRED", infraerrors.Reason(err))
 	require.Nil(t, repo.updated)
 }
 

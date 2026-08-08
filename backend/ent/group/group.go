@@ -68,6 +68,10 @@ const (
 	FieldImagePrice2k = "image_price_2k"
 	// FieldImagePrice4k holds the string denoting the image_price_4k field in the database.
 	FieldImagePrice4k = "image_price_4k"
+	// FieldNovelaiPricePerAnlas holds the string denoting the novelai_price_per_anlas field in the database.
+	FieldNovelaiPricePerAnlas = "novelai_price_per_anlas"
+	// FieldNovelaiBaseFee holds the string denoting the novelai_base_fee field in the database.
+	FieldNovelaiBaseFee = "novelai_base_fee"
 	// FieldBatchImageDiscountMultiplier holds the string denoting the batch_image_discount_multiplier field in the database.
 	FieldBatchImageDiscountMultiplier = "batch_image_discount_multiplier"
 	// FieldBatchImageHoldMultiplier holds the string denoting the batch_image_hold_multiplier field in the database.
@@ -221,6 +225,8 @@ var Columns = []string{
 	FieldImagePrice1k,
 	FieldImagePrice2k,
 	FieldImagePrice4k,
+	FieldNovelaiPricePerAnlas,
+	FieldNovelaiBaseFee,
 	FieldBatchImageDiscountMultiplier,
 	FieldBatchImageHoldMultiplier,
 	FieldVideoRateIndependent,
@@ -324,6 +330,10 @@ var (
 	DefaultImageRateIndependent bool
 	// DefaultImageRateMultiplier holds the default value on creation for the "image_rate_multiplier" field.
 	DefaultImageRateMultiplier float64
+	// DefaultNovelaiPricePerAnlas holds the default value on creation for the "novelai_price_per_anlas" field.
+	DefaultNovelaiPricePerAnlas float64
+	// DefaultNovelaiBaseFee holds the default value on creation for the "novelai_base_fee" field.
+	DefaultNovelaiBaseFee float64
 	// DefaultBatchImageDiscountMultiplier holds the default value on creation for the "batch_image_discount_multiplier" field.
 	DefaultBatchImageDiscountMultiplier float64
 	// DefaultBatchImageHoldMultiplier holds the default value on creation for the "batch_image_hold_multiplier" field.
@@ -504,6 +514,16 @@ func ByImagePrice2k(opts ...sql.OrderTermOption) OrderOption {
 // ByImagePrice4k orders the results by the image_price_4k field.
 func ByImagePrice4k(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldImagePrice4k, opts...).ToFunc()
+}
+
+// ByNovelaiPricePerAnlas orders the results by the novelai_price_per_anlas field.
+func ByNovelaiPricePerAnlas(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldNovelaiPricePerAnlas, opts...).ToFunc()
+}
+
+// ByNovelaiBaseFee orders the results by the novelai_base_fee field.
+func ByNovelaiBaseFee(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldNovelaiBaseFee, opts...).ToFunc()
 }
 
 // ByBatchImageDiscountMultiplier orders the results by the batch_image_discount_multiplier field.

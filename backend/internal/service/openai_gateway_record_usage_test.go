@@ -1768,6 +1768,56 @@ func TestOpenAIGatewayServiceRecordUsage_ImageOnlyUsageStillPersists(t *testing.
 	require.Equal(t, string(BillingModeImage), *usageRepo.lastLog.BillingMode)
 }
 
+func TestOpenAIGatewayServiceRecordUsage_NovelAIUsesAnlasFormulaAndPixelAreaSize(t *testing.T) {
+	pricePerAnlas := 0.017
+	baseFee := 0.025
+	anlas := 17
+	groupID := int64(1200)
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+
+	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:        "resp_novelai_anlas_price",
+			Model:            "public-novelai-alias",
+			BillingModel:     novelAIDefaultModel,
+			UpstreamModel:    novelAIDefaultModel,
+			ImageCount:       1,
+			ImageSize:        ImageBillingSize1K,
+			ImageInputSize:   "832x1216",
+			ImageOutputSizes: []string{"832x1216"},
+			NovelAIAnlas:     &anlas,
+			Duration:         time.Second,
+		},
+		APIKey: &APIKey{
+			ID: 11200, GroupID: i64p(groupID),
+			Group: &Group{ID: groupID, RateMultiplier: 1.5, NovelAIPricePerAnlas: pricePerAnlas, NovelAIBaseFee: baseFee},
+		},
+		User:    &User{ID: 21200},
+		Account: &Account{ID: 31200, Platform: PlatformNovelAI},
+		ChannelUsageFields: ChannelUsageFields{
+			OriginalModel:      "public-novelai-alias",
+			ChannelMappedModel: novelAIDefaultModel,
+			BillingModelSource: BillingModelSourceChannelMapped,
+		},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, usageRepo.lastLog)
+	wantTotal := float64(anlas)*pricePerAnlas + baseFee
+	wantActual := float64(anlas)*pricePerAnlas*1.5 + baseFee
+	require.InDelta(t, wantTotal, usageRepo.lastLog.TotalCost, 1e-12)
+	require.InDelta(t, wantActual, usageRepo.lastLog.ActualCost, 1e-12)
+	require.InDelta(t, wantActual, userRepo.lastAmount, 1e-12)
+	require.InDelta(t, 1.5, usageRepo.lastLog.RateMultiplier, 1e-12)
+	require.Equal(t, ImageBillingSize1K, *usageRepo.lastLog.ImageSize)
+	require.Equal(t, "832x1216", *usageRepo.lastLog.ImageInputSize)
+	require.Equal(t, "832x1216", *usageRepo.lastLog.ImageOutputSize)
+	require.Equal(t, ImageSizeSourceOutput, *usageRepo.lastLog.ImageSizeSource)
+	require.Equal(t, map[string]int{ImageBillingSize1K: 1}, usageRepo.lastLog.ImageSizeBreakdown)
+}
+
 func TestOpenAIGatewayServiceRecordUsage_EmptyImageSizeDefaultsBeforeBillingAndPersistence(t *testing.T) {
 	imagePrice2K := 0.31
 	groupID := int64(1201)

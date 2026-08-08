@@ -32,6 +32,10 @@ func newAPIKeyRepoSQLite(t *testing.T) (*apiKeyRepository, *dbent.Client) {
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
+	// purpose is managed by migration 194 rather than the generated Ent schema.
+	_, err = db.Exec("ALTER TABLE api_keys ADD COLUMN purpose TEXT NOT NULL DEFAULT 'user'")
+	require.NoError(t, err)
+
 	return &apiKeyRepository{client: client, sql: db}, client
 }
 

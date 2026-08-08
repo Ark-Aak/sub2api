@@ -40,6 +40,74 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 	return r.client.APIKey.Query().Where(apikey.DeletedAtIsNil())
 }
 
+func apiKeyPurposeUserPredicate(selector *entsql.Selector) {
+	selector.Where(entsql.EQ(selector.C("purpose"), service.APIKeyPurposeUser))
+}
+
+func (r *apiKeyRepository) apiKeyPurpose(ctx context.Context, id int64) (string, error) {
+	if r == nil || r.sql == nil {
+		return service.APIKeyPurposeUser, nil
+	}
+	rows, err := r.sql.QueryContext(ctx, "SELECT purpose FROM api_keys WHERE id = $1", id)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", service.ErrAPIKeyNotFound
+	}
+	var purpose string
+	if err := rows.Scan(&purpose); err != nil {
+		return "", err
+	}
+	return service.NormalizeAPIKeyPurpose(purpose), rows.Err()
+}
+
+func (r *apiKeyRepository) hydrateAPIKeyPurposes(ctx context.Context, keys []service.APIKey) error {
+	for i := range keys {
+		purpose, err := r.apiKeyPurpose(ctx, keys[i].ID)
+		if err != nil {
+			return err
+		}
+		keys[i].Purpose = purpose
+	}
+	return nil
+}
+
+// CreateOnlineImageManagedAPIKey atomically creates the hidden user+group
+// identity. The partial unique index in migration 194 resolves concurrent POSTs.
+func (r *apiKeyRepository) CreateOnlineImageManagedAPIKey(ctx context.Context, key *service.APIKey) error {
+	if key == nil || key.GroupID == nil {
+		return service.ErrGroupNotAllowed
+	}
+	exec := clientFromContext(ctx, r.client)
+	rows, err := exec.QueryContext(ctx, `
+		INSERT INTO api_keys (
+			user_id, key, name, purpose, group_id, status, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+		ON CONFLICT DO NOTHING
+		RETURNING id, created_at, updated_at`,
+		key.UserID, key.Key, key.Name, service.APIKeyPurposeOnlineImage, *key.GroupID, service.StatusActive)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return service.ErrAPIKeyExists
+	}
+	if err := rows.Scan(&key.ID, &key.CreatedAt, &key.UpdatedAt); err != nil {
+		return err
+	}
+	key.Purpose = service.APIKeyPurposeOnlineImage
+	return rows.Err()
+}
+
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
 	builder := r.client.APIKey.Create().
 		SetUserID(key.UserID).
@@ -65,6 +133,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 	created, err := builder.Save(ctx)
 	if err == nil {
 		key.ID = created.ID
+		key.Purpose = service.APIKeyPurposeUser
 		key.LastUsedAt = created.LastUsedAt
 		key.CreatedAt = created.CreatedAt
 		key.UpdatedAt = created.UpdatedAt
@@ -84,7 +153,12 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	out := apiKeyEntityToService(m)
+	out.Purpose, err = r.apiKeyPurpose(ctx, out.ID)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -122,7 +196,12 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	out := apiKeyEntityToService(m)
+	out.Purpose, err = r.apiKeyPurpose(ctx, out.ID)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
@@ -185,6 +264,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldImagePrice1k,
 				group.FieldImagePrice2k,
 				group.FieldImagePrice4k,
+				group.FieldNovelaiPricePerAnlas,
+				group.FieldNovelaiBaseFee,
 				group.FieldVideoRateIndependent,
 				group.FieldVideoRateMultiplier,
 				group.FieldVideoPrice480p,
@@ -219,7 +300,12 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	out := apiKeyEntityToService(m)
+	out.Purpose, err = r.apiKeyPurpose(ctx, out.ID)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -414,6 +500,9 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
 	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
+	if !filters.IncludeManaged {
+		q = q.Where(apiKeyPurposeUserPredicate)
+	}
 
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
@@ -460,6 +549,11 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
+	if filters.IncludeManaged {
+		if err := r.hydrateAPIKeyPurposes(ctx, outKeys); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
@@ -479,6 +573,11 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+	}
+	if filters.IncludeManaged {
+		if err := r.hydrateAPIKeyPurposes(ctx, outKeys); err != nil {
+			return nil, err
+		}
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
@@ -581,7 +680,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 	}
 
 	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
+		Where(apikey.UserIDEQ(userID), apikey.IDIn(apiKeyIDs...), apiKeyPurposeUserPredicate, apikey.DeletedAtIsNil()).
 		IDs(ctx)
 	if err != nil {
 		return nil, err
@@ -590,7 +689,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 }
 
 func (r *apiKeyRepository) CountByUserID(ctx context.Context, userID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID)).Count(ctx)
+	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apiKeyPurposeUserPredicate).Count(ctx)
 	return int64(count), err
 }
 
@@ -600,7 +699,7 @@ func (r *apiKeyRepository) ExistsByKey(ctx context.Context, key string) (bool, e
 }
 
 func (r *apiKeyRepository) ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]service.APIKey, *pagination.PaginationResult, error) {
-	q := r.activeQuery().Where(apikey.GroupIDEQ(groupID))
+	q := r.activeQuery().Where(apikey.GroupIDEQ(groupID), apiKeyPurposeUserPredicate)
 
 	total, err := q.Count(ctx)
 	if err != nil {
@@ -666,7 +765,7 @@ func apiKeyListOrder(params pagination.PaginationParams) []func(*entsql.Selector
 
 // SearchAPIKeys searches API keys by user ID and/or keyword (name)
 func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]service.APIKey, error) {
-	q := r.activeQuery()
+	q := r.activeQuery().Where(apiKeyPurposeUserPredicate)
 	if userID > 0 {
 		q = q.Where(apikey.UserIDEQ(userID))
 	}
@@ -857,6 +956,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		UserID:        m.UserID,
 		Key:           m.Key,
 		Name:          m.Name,
+		Purpose:       service.APIKeyPurposeUser,
 		Status:        m.Status,
 		IPWhitelist:   m.IPWhitelist,
 		IPBlacklist:   m.IPBlacklist,
@@ -956,6 +1056,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ImagePrice1K:                    g.ImagePrice1k,
 		ImagePrice2K:                    g.ImagePrice2k,
 		ImagePrice4K:                    g.ImagePrice4k,
+		NovelAIPricePerAnlas:            g.NovelaiPricePerAnlas,
+		NovelAIBaseFee:                  g.NovelaiBaseFee,
 		BatchImageDiscountMultiplier:    g.BatchImageDiscountMultiplier,
 		BatchImageHoldMultiplier:        g.BatchImageHoldMultiplier,
 		VideoRateIndependent:            g.VideoRateIndependent,

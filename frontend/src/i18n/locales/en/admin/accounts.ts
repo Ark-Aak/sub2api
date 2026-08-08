@@ -104,6 +104,7 @@ export default {
         gemini: 'Gemini',
         antigravity: 'Antigravity',
         grok: 'Grok',
+        novelai: 'NovelAI',
       },
       types: {
         oauth: 'OAuth',
@@ -584,6 +585,12 @@ export default {
       grok: {
         baseUrlHint: 'Grok OAuth accounts forward to the official xAI API base URL.',
         apiKeyHint: 'Grok subscription support uses OAuth refresh tokens; API keys are out of scope for this account type.'
+      },
+      novelai: {
+        accountTypeTitle: 'NovelAI API Key',
+        accountTypeDesc: 'Connect to NovelAI image generation with a persistent access token',
+        baseUrlHint: 'Leave default for the official NovelAI image API',
+        apiKeyHint: 'Your NovelAI persistent access token'
       },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',

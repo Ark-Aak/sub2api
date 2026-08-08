@@ -73,6 +73,7 @@ func TestBuildCreateOrderResponseDefaultsToOrderCreated(t *testing.T) {
 			ID:         42,
 			Amount:     12.34,
 			FeeRate:    0.03,
+			FeeMode:    RechargeFeeModeDivisor,
 			ExpiresAt:  expiresAt,
 			OutTradeNo: "sub2_42",
 		},
@@ -88,6 +89,9 @@ func TestBuildCreateOrderResponseDefaultsToOrderCreated(t *testing.T) {
 
 	if resp.ResultType != payment.CreatePaymentResultOrderCreated {
 		t.Fatalf("result type = %q, want %q", resp.ResultType, payment.CreatePaymentResultOrderCreated)
+	}
+	if resp.FeeMode != RechargeFeeModeDivisor {
+		t.Fatalf("fee_mode = %q, want %q", resp.FeeMode, RechargeFeeModeDivisor)
 	}
 	if resp.OutTradeNo != "sub2_42" {
 		t.Fatalf("out_trade_no = %q, want %q", resp.OutTradeNo, "sub2_42")
@@ -214,58 +218,82 @@ func TestCalculateCreateOrderPayAmountUsesCurrencyPrecision(t *testing.T) {
 	}
 }
 
-func TestCalculateCreateOrderPayAmountForSubscriptionConvertsCNYPriceWhenRateConfigured(t *testing.T) {
+func TestCalculateCreateOrderPayAmountForBalancePackageConvertsCNYPriceWhenRateConfigured(t *testing.T) {
 	t.Parallel()
 
-	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "CNY", payment.OrderTypeSubscription, 7.15)
+	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "CNY", payment.OrderTypeBalancePackage, 7.15)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if amountStr != "71.43" || amount != 71.43 {
-		t.Fatalf("subscription CNY pay amount = (%q, %v), want (71.43, 71.43)", amountStr, amount)
+		t.Fatalf("balance package CNY pay amount = (%q, %v), want (71.43, 71.43)", amountStr, amount)
 	}
 }
 
-func TestCalculateCreateOrderPayAmountForSubscriptionAppliesFeeAfterCNYConversion(t *testing.T) {
+func TestCalculateCreateOrderPayAmountForBalancePackageAppliesFeeAfterCNYConversion(t *testing.T) {
 	t.Parallel()
 
-	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 2.5, "CNY", payment.OrderTypeSubscription, 7.15)
+	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 2.5, "CNY", payment.OrderTypeBalancePackage, 7.15)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if amountStr != "73.22" || amount != 73.22 {
-		t.Fatalf("subscription CNY pay amount with fee = (%q, %v), want (73.22, 73.22)", amountStr, amount)
+		t.Fatalf("balance package CNY pay amount with fee = (%q, %v), want (73.22, 73.22)", amountStr, amount)
 	}
 }
 
-func TestCalculateCreateOrderPayAmountForSubscriptionKeepsNonCNYPrice(t *testing.T) {
+func TestCalculateCreateOrderPayAmountForBalancePackageAppliesDivisorFeeAfterCNYConversion(t *testing.T) {
 	t.Parallel()
 
-	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "USD", payment.OrderTypeSubscription, 7.15)
+	amountStr, amount, err := calculateCreateOrderPayAmountForOrderTypeWithMode(9.99, 2.5, RechargeFeeModeDivisor, "CNY", payment.OrderTypeBalancePackage, 7.15)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if amountStr != "73.27" || amount != 73.27 {
+		t.Fatalf("balance package CNY divisor pay amount = (%q, %v), want (73.27, 73.27)", amountStr, amount)
+	}
+}
+
+func TestCalculateCreateOrderPayAmountRejectsInvalidDivisorRate(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := calculateCreateOrderPayAmountWithMode(100, 100, RechargeFeeModeDivisor, "CNY")
+	if err == nil {
+		t.Fatal("expected divisor fee rate at 100 percent to fail")
+	}
+	if appErr := infraerrors.FromError(err); appErr.Reason != "INVALID_RECHARGE_FEE_RATE" {
+		t.Fatalf("reason = %q, want INVALID_RECHARGE_FEE_RATE", appErr.Reason)
+	}
+}
+
+func TestCalculateCreateOrderPayAmountForBalancePackageKeepsNonCNYPrice(t *testing.T) {
+	t.Parallel()
+
+	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "USD", payment.OrderTypeBalancePackage, 7.15)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if amountStr != "9.99" || amount != 9.99 {
-		t.Fatalf("subscription USD pay amount = (%q, %v), want (9.99, 9.99)", amountStr, amount)
+		t.Fatalf("balance package USD pay amount = (%q, %v), want (9.99, 9.99)", amountStr, amount)
 	}
 }
 
-// 换算是 opt-in：未配置汇率（rate=0）时，CNY 订阅保持 price 直付的存量行为。
+// 换算是 opt-in：未配置汇率（rate=0）时，CNY 余额包保持 price 直付。
 // 该测试锁住存量部署升级后行为不变的兼容承诺。
-func TestCalculateCreateOrderPayAmountForSubscriptionKeepsDirectPriceWhenRateDisabled(t *testing.T) {
+func TestCalculateCreateOrderPayAmountForBalancePackageKeepsDirectPriceWhenRateDisabled(t *testing.T) {
 	t.Parallel()
 
-	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "CNY", payment.OrderTypeSubscription, 0)
+	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(9.99, 0, "CNY", payment.OrderTypeBalancePackage, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if amountStr != "9.99" || amount != 9.99 {
-		t.Fatalf("subscription CNY pay amount without rate = (%q, %v), want (9.99, 9.99)", amountStr, amount)
+		t.Fatalf("balance package CNY pay amount without rate = (%q, %v), want (9.99, 9.99)", amountStr, amount)
 	}
 }
 
-// 汇率只作用于订阅订单，余额充值订单不受影响。
-func TestCalculateCreateOrderPayAmountForBalanceIgnoresSubscriptionRate(t *testing.T) {
+// 余额包汇率不影响永久余额充值订单。
+func TestCalculateCreateOrderPayAmountForBalanceIgnoresBalancePackageRate(t *testing.T) {
 	t.Parallel()
 
 	amountStr, amount, err := calculateCreateOrderPayAmountForOrderType(50, 0, "CNY", payment.OrderTypeBalance, 7.15)

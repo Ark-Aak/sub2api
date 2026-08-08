@@ -111,7 +111,11 @@ func (c *openAIImageOutputCounter) addDataArray(data gjson.Result) {
 			continue
 		}
 		imageCount++
-		if size := strings.TrimSpace(item.Get("size").String()); size != "" {
+		size := strings.TrimSpace(item.Get("size").String())
+		if size == "" {
+			size = detectOpenAIImageResultSize(item.Get("b64_json").String())
+		}
+		if size != "" {
 			sizes = append(sizes, size)
 		}
 	}
@@ -165,6 +169,9 @@ func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
 		return
 	}
 	size := strings.TrimSpace(item.Get("size").String())
+	if size == "" && strings.TrimSpace(item.Get("url").String()) == "" {
+		size = detectOpenAIImageResultSize(result)
+	}
 	if _, exists := c.seen[key]; exists {
 		if size != "" && strings.TrimSpace(c.seenSizes[key]) == "" {
 			c.seenSizes[key] = size

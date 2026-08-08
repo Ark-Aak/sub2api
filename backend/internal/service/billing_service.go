@@ -1425,6 +1425,9 @@ const (
 	defaultGrokImagineImageQualityPrice1K = 0.05
 	defaultGrokImagineImageQualityPrice2K = 0.07
 
+	defaultNovelAIPricePerAnlas = 0.003
+	defaultNovelAIBaseFee       = 0.0
+
 	// 视频默认价为 xAI 官方**每秒**输出价格（USD/s），总价 = 每秒价 × 时长（秒）。
 	defaultGrokImagineVideoPrice480P    = 0.05
 	defaultGrokImagineVideoPrice720P    = 0.07
@@ -1458,6 +1461,30 @@ func (s *BillingService) CalculateWebSearchCost(callCount int, groupPrice *float
 		TotalCost:   totalCost,
 		ActualCost:  totalCost * rateMultiplier,
 		BillingMode: string(BillingModePerRequest),
+	}
+}
+
+// CalculateNovelAIImageCost applies the NovelAI group formula once per request:
+// actual Anlas × price per Anlas × group multiplier + base fee.
+// The base fee is not multiplied and remains chargeable for a valid 0-Anlas request.
+func (s *BillingService) CalculateNovelAIImageCost(anlas int, pricePerAnlas, baseFee, rateMultiplier float64) *CostBreakdown {
+	if anlas < 0 {
+		anlas = 0
+	}
+	if pricePerAnlas < 0 {
+		pricePerAnlas = 0
+	}
+	if baseFee < 0 {
+		baseFee = 0
+	}
+	if rateMultiplier < 0 {
+		rateMultiplier = 0
+	}
+	variableCost := float64(anlas) * pricePerAnlas
+	return &CostBreakdown{
+		TotalCost:   variableCost + baseFee,
+		ActualCost:  variableCost*rateMultiplier + baseFee,
+		BillingMode: string(BillingModeImage),
 	}
 }
 

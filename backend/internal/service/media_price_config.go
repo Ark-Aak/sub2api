@@ -15,6 +15,13 @@ func apiKeyHasConfiguredImagePrice(apiKey *APIKey, imageSize string) bool {
 	return apiKey != nil && apiKey.Group != nil && apiKey.Group.GetImagePrice(imageSize) != nil
 }
 
+func novelAIPriceConfigFromAPIKey(apiKey *APIKey) (float64, float64) {
+	if apiKey == nil || apiKey.Group == nil {
+		return defaultNovelAIPricePerAnlas, defaultNovelAIBaseFee
+	}
+	return apiKey.Group.NovelAIPricePerAnlas, apiKey.Group.NovelAIBaseFee
+}
+
 func videoPriceConfigFromAPIKey(apiKey *APIKey) *VideoPriceConfig {
 	if apiKey == nil || apiKey.Group == nil {
 		return nil
