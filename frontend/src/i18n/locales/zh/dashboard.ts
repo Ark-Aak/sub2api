@@ -698,6 +698,7 @@ export default {
     securityDescription: '密码、双因素认证和通知提醒集中放在右侧。',
     administrator: '管理员',
     user: '用户',
+    userId: '用户 ID',
     username: '用户名',
     email: '邮箱',
     status: '状态',

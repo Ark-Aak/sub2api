@@ -39,9 +39,18 @@
               </div>
 
               <div class="space-y-1">
-                <p class="truncate text-sm text-gray-600 dark:text-gray-300">
-                  {{ primaryEmailDisplay }}
-                </p>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <p class="truncate text-sm text-gray-600 dark:text-gray-300">
+                    {{ primaryEmailDisplay }}
+                  </p>
+                  <p
+                    data-testid="profile-user-id"
+                    class="text-xs text-gray-500 dark:text-gray-400"
+                  >
+                    {{ t('profile.userId') }}:
+                    <span class="font-mono text-gray-700 dark:text-gray-200">{{ user?.id ?? '-' }}</span>
+                  </p>
+                </div>
                 <div
                   v-if="sourceHints.length"
                   class="flex flex-wrap gap-2 text-xs text-gray-500 dark:text-gray-400"

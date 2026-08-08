@@ -693,6 +693,7 @@ export default {
     securityDescription: 'Password, two-factor authentication, and alerts live in the right rail.',
     administrator: 'Administrator',
     user: 'User',
+    userId: 'User ID',
     username: 'Username',
     email: 'Email',
     status: 'Status',
