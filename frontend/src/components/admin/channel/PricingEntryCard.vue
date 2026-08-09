@@ -96,6 +96,26 @@
 
         <!-- Token mode -->
         <div v-if="entry.billing_mode === 'token'">
+          <div v-if="props.allowFastMode" class="mt-3">
+            <label class="block text-xs font-medium text-gray-500 dark:text-gray-400">
+              {{ t('admin.channels.form.fastModeMultiplier') }}
+            </label>
+            <div class="mt-1 w-48">
+              <input
+                :value="entry.fast_mode_multiplier"
+                @input="emitField('fast_mode_multiplier', ($event.target as HTMLInputElement).value)"
+                type="number"
+                step="0.01"
+                min="0"
+                class="input text-sm"
+                :placeholder="t('admin.channels.form.fastModeMultiplierPlaceholder')"
+              />
+            </div>
+            <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">
+              {{ t('admin.channels.form.fastModeMultiplierHint') }}
+            </p>
+          </div>
+
           <!-- Default prices (fallback when no interval matches) -->
           <label class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
             {{ t('admin.channels.form.defaultPrices') }}
@@ -245,10 +265,13 @@ import channelsAPI from '@/api/admin/channels'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   entry: PricingFormEntry
   platform?: string
-}>()
+  allowFastMode?: boolean
+}>(), {
+  allowFastMode: false
+})
 
 const emit = defineEmits<{
   update: [entry: PricingFormEntry]

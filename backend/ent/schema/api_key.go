@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"fmt"
+
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 
@@ -47,6 +49,24 @@ func (APIKey) Fields() []ent.Field {
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),
+		field.String("fast_mode_policy").
+			MaxLen(32).
+			Default("follow_request").
+			Validate(func(value string) error {
+				switch value {
+				case "follow_request", "force_on", "force_off":
+					return nil
+				default:
+					return fmt.Errorf("unsupported fast mode policy %q", value)
+				}
+			}),
+		field.JSON("model_mapping", map[string]string{}).
+			Default(map[string]string{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("Per-key client model aliases"),
+		field.Bool("fallback_to_default_group_when_unavailable").
+			Default(false).
+			Comment("Fallback when the bound group is inactive or monitored unavailable"),
 		field.Time("last_used_at").
 			Optional().
 			Nillable().

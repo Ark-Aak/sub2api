@@ -17,6 +17,7 @@ export interface IntervalFormEntry {
 export interface PricingFormEntry {
   models: string[]
   billing_mode: BillingMode
+  fast_mode_multiplier: number | string | null
   input_price: number | string | null
   output_price: number | string | null
   cache_write_price: number | string | null

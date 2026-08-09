@@ -549,6 +549,136 @@ func codexModelsManifestBodyETag(body []byte) string {
 	return fmt.Sprintf(`"%x"`, sum)
 }
 
+// HasExactAPIKeyModelAliases reports whether a key mapping can add concrete
+// entries to a models manifest. Wildcard mappings affect request routing but
+// cannot be represented as a finite Codex model entry.
+func HasExactAPIKeyModelAliases(mapping map[string]string) bool {
+	for source, target := range mapping {
+		if strings.TrimSpace(source) != "" && strings.TrimSpace(target) != "" && !strings.Contains(source, "*") {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyAPIKeyAliasesToCodexModelsManifest clones every available target model
+// entry for its exact API key aliases. All target metadata is preserved; only
+// the client-facing slug changes. A transformed representation receives a
+// content-derived ETag because an upstream ETag no longer describes its body.
+func ApplyAPIKeyAliasesToCodexModelsManifest(manifest *CodexModelsManifest, mapping map[string]string, ifNoneMatch string) (*CodexModelsManifest, error) {
+	if manifest == nil {
+		return nil, errors.New("codex models manifest is nil")
+	}
+	if manifest.NotModified {
+		return nil, errors.New("cannot add API key model aliases to a not-modified manifest")
+	}
+
+	body, changed, err := appendAPIKeyAliasesToCodexModelsManifest(manifest.Body, mapping)
+	if err != nil {
+		return nil, err
+	}
+	result := *manifest
+	result.NotModified = false
+	if changed {
+		result.Body = body
+		result.ETag = codexModelsManifestBodyETag(body)
+		result.upstreamETag = ""
+	}
+	return codexModelsManifestForClient(&result, ifNoneMatch), nil
+}
+
+func appendAPIKeyAliasesToCodexModelsManifest(body []byte, mapping map[string]string) ([]byte, bool, error) {
+	if !HasExactAPIKeyModelAliases(mapping) {
+		return body, false, nil
+	}
+
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, false, fmt.Errorf("decode Codex models manifest: %w", err)
+	}
+	if envelope == nil {
+		return nil, false, errors.New("decode Codex models manifest: expected a JSON object")
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(envelope["models"], &models); err != nil {
+		return nil, false, fmt.Errorf("decode Codex models array: %w", err)
+	}
+
+	available := make(map[string]json.RawMessage, len(models))
+	seen := make(map[string]struct{}, len(models)+len(mapping))
+	for _, rawModel := range models {
+		var model map[string]json.RawMessage
+		if err := json.Unmarshal(rawModel, &model); err != nil || model == nil {
+			continue
+		}
+		var slug string
+		if err := json.Unmarshal(model["slug"], &slug); err != nil {
+			continue
+		}
+		slug = strings.TrimSpace(slug)
+		if slug == "" {
+			continue
+		}
+		seen[slug] = struct{}{}
+		if _, exists := available[slug]; !exists {
+			available[slug] = rawModel
+		}
+	}
+
+	aliases := make([]string, 0, len(mapping))
+	aliasTargets := make(map[string]string, len(mapping))
+	for rawSource, rawTarget := range mapping {
+		source := strings.TrimSpace(rawSource)
+		target := strings.TrimSpace(rawTarget)
+		if source == "" || target == "" || strings.Contains(source, "*") {
+			continue
+		}
+		if _, exists := seen[source]; exists {
+			continue
+		}
+		if _, exists := available[target]; !exists {
+			continue
+		}
+		aliases = append(aliases, source)
+		aliasTargets[source] = target
+	}
+	if len(aliases) == 0 {
+		return body, false, nil
+	}
+	sort.Strings(aliases)
+
+	for _, alias := range aliases {
+		target := aliasTargets[alias]
+		rawTarget := available[target]
+		var aliasModel map[string]json.RawMessage
+		if err := json.Unmarshal(rawTarget, &aliasModel); err != nil || aliasModel == nil {
+			return nil, false, fmt.Errorf("decode Codex target model %q", target)
+		}
+		slug, err := json.Marshal(alias)
+		if err != nil {
+			return nil, false, fmt.Errorf("encode Codex model alias %q: %w", alias, err)
+		}
+		aliasModel["slug"] = slug
+		encoded, err := json.Marshal(aliasModel)
+		if err != nil {
+			return nil, false, fmt.Errorf("encode Codex model alias %q: %w", alias, err)
+		}
+		models = append(models, encoded)
+		seen[alias] = struct{}{}
+	}
+
+	encodedModels, err := json.Marshal(models)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode Codex models array: %w", err)
+	}
+	envelope["models"] = encodedModels
+	rewritten, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode Codex models manifest: %w", err)
+	}
+	return rewritten, true, nil
+}
+
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
 	"gpt-5.6-sol":   {},
 	"gpt-5.6-terra": {},

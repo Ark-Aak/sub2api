@@ -66,6 +66,20 @@ func (Group) Fields() []ent.Field {
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),
+		field.Bool("is_default").
+			Default(false).
+			Comment("Explicit default group; at most one active default per platform"),
+		field.Bool("session_isolation_enabled").
+			Default(false).
+			Comment("Reject explicit sessions already owned by another group"),
+		field.Int64("unavailable_fallback_group_id").
+			Optional().
+			Nillable().
+			Comment("Preferred group used when this group is unavailable"),
+		field.JSON("allowed_client_protocols", []domain.GroupClientProtocol{}).
+			Default([]domain.GroupClientProtocol{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("Allowed inbound text protocols"),
 		field.String("duplicate_operation_id").
 			MaxLen(64).
 			Optional().

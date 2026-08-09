@@ -189,6 +189,54 @@ func (_c *GroupCreate) SetNillableStatus(v *string) *GroupCreate {
 	return _c
 }
 
+// SetIsDefault sets the "is_default" field.
+func (_c *GroupCreate) SetIsDefault(v bool) *GroupCreate {
+	_c.mutation.SetIsDefault(v)
+	return _c
+}
+
+// SetNillableIsDefault sets the "is_default" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableIsDefault(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetIsDefault(*v)
+	}
+	return _c
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (_c *GroupCreate) SetSessionIsolationEnabled(v bool) *GroupCreate {
+	_c.mutation.SetSessionIsolationEnabled(v)
+	return _c
+}
+
+// SetNillableSessionIsolationEnabled sets the "session_isolation_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSessionIsolationEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetSessionIsolationEnabled(*v)
+	}
+	return _c
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (_c *GroupCreate) SetUnavailableFallbackGroupID(v int64) *GroupCreate {
+	_c.mutation.SetUnavailableFallbackGroupID(v)
+	return _c
+}
+
+// SetNillableUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableUnavailableFallbackGroupID(v *int64) *GroupCreate {
+	if v != nil {
+		_c.SetUnavailableFallbackGroupID(*v)
+	}
+	return _c
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (_c *GroupCreate) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupCreate {
+	_c.mutation.SetAllowedClientProtocols(v)
+	return _c
+}
+
 // SetDuplicateOperationID sets the "duplicate_operation_id" field.
 func (_c *GroupCreate) SetDuplicateOperationID(v string) *GroupCreate {
 	_c.mutation.SetDuplicateOperationID(v)
@@ -964,6 +1012,18 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.IsDefault(); !ok {
+		v := group.DefaultIsDefault
+		_c.mutation.SetIsDefault(v)
+	}
+	if _, ok := _c.mutation.SessionIsolationEnabled(); !ok {
+		v := group.DefaultSessionIsolationEnabled
+		_c.mutation.SetSessionIsolationEnabled(v)
+	}
+	if _, ok := _c.mutation.AllowedClientProtocols(); !ok {
+		v := group.DefaultAllowedClientProtocols
+		_c.mutation.SetAllowedClientProtocols(v)
+	}
 	if _, ok := _c.mutation.Platform(); !ok {
 		v := group.DefaultPlatform
 		_c.mutation.SetPlatform(v)
@@ -1142,6 +1202,15 @@ func (_c *GroupCreate) check() error {
 		if err := group.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Group.status": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.IsDefault(); !ok {
+		return &ValidationError{Name: "is_default", err: errors.New(`ent: missing required field "Group.is_default"`)}
+	}
+	if _, ok := _c.mutation.SessionIsolationEnabled(); !ok {
+		return &ValidationError{Name: "session_isolation_enabled", err: errors.New(`ent: missing required field "Group.session_isolation_enabled"`)}
+	}
+	if _, ok := _c.mutation.AllowedClientProtocols(); !ok {
+		return &ValidationError{Name: "allowed_client_protocols", err: errors.New(`ent: missing required field "Group.allowed_client_protocols"`)}
 	}
 	if v, ok := _c.mutation.DuplicateOperationID(); ok {
 		if err := group.DuplicateOperationIDValidator(v); err != nil {
@@ -1335,6 +1404,22 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.IsDefault(); ok {
+		_spec.SetField(group.FieldIsDefault, field.TypeBool, value)
+		_node.IsDefault = value
+	}
+	if value, ok := _c.mutation.SessionIsolationEnabled(); ok {
+		_spec.SetField(group.FieldSessionIsolationEnabled, field.TypeBool, value)
+		_node.SessionIsolationEnabled = value
+	}
+	if value, ok := _c.mutation.UnavailableFallbackGroupID(); ok {
+		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
+		_node.UnavailableFallbackGroupID = &value
+	}
+	if value, ok := _c.mutation.AllowedClientProtocols(); ok {
+		_spec.SetField(group.FieldAllowedClientProtocols, field.TypeJSON, value)
+		_node.AllowedClientProtocols = value
 	}
 	if value, ok := _c.mutation.DuplicateOperationID(); ok {
 		_spec.SetField(group.FieldDuplicateOperationID, field.TypeString, value)
@@ -1825,6 +1910,66 @@ func (u *GroupUpsert) SetStatus(v string) *GroupUpsert {
 // UpdateStatus sets the "status" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateStatus() *GroupUpsert {
 	u.SetExcluded(group.FieldStatus)
+	return u
+}
+
+// SetIsDefault sets the "is_default" field.
+func (u *GroupUpsert) SetIsDefault(v bool) *GroupUpsert {
+	u.Set(group.FieldIsDefault, v)
+	return u
+}
+
+// UpdateIsDefault sets the "is_default" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateIsDefault() *GroupUpsert {
+	u.SetExcluded(group.FieldIsDefault)
+	return u
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (u *GroupUpsert) SetSessionIsolationEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldSessionIsolationEnabled, v)
+	return u
+}
+
+// UpdateSessionIsolationEnabled sets the "session_isolation_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSessionIsolationEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldSessionIsolationEnabled)
+	return u
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (u *GroupUpsert) SetUnavailableFallbackGroupID(v int64) *GroupUpsert {
+	u.Set(group.FieldUnavailableFallbackGroupID, v)
+	return u
+}
+
+// UpdateUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateUnavailableFallbackGroupID() *GroupUpsert {
+	u.SetExcluded(group.FieldUnavailableFallbackGroupID)
+	return u
+}
+
+// AddUnavailableFallbackGroupID adds v to the "unavailable_fallback_group_id" field.
+func (u *GroupUpsert) AddUnavailableFallbackGroupID(v int64) *GroupUpsert {
+	u.Add(group.FieldUnavailableFallbackGroupID, v)
+	return u
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (u *GroupUpsert) ClearUnavailableFallbackGroupID() *GroupUpsert {
+	u.SetNull(group.FieldUnavailableFallbackGroupID)
+	return u
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (u *GroupUpsert) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpsert {
+	u.Set(group.FieldAllowedClientProtocols, v)
+	return u
+}
+
+// UpdateAllowedClientProtocols sets the "allowed_client_protocols" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAllowedClientProtocols() *GroupUpsert {
+	u.SetExcluded(group.FieldAllowedClientProtocols)
 	return u
 }
 
@@ -2799,6 +2944,76 @@ func (u *GroupUpsertOne) SetStatus(v string) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateStatus() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetIsDefault sets the "is_default" field.
+func (u *GroupUpsertOne) SetIsDefault(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetIsDefault(v)
+	})
+}
+
+// UpdateIsDefault sets the "is_default" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateIsDefault() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateIsDefault()
+	})
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (u *GroupUpsertOne) SetSessionIsolationEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSessionIsolationEnabled(v)
+	})
+}
+
+// UpdateSessionIsolationEnabled sets the "session_isolation_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSessionIsolationEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSessionIsolationEnabled()
+	})
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertOne) SetUnavailableFallbackGroupID(v int64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetUnavailableFallbackGroupID(v)
+	})
+}
+
+// AddUnavailableFallbackGroupID adds v to the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertOne) AddUnavailableFallbackGroupID(v int64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddUnavailableFallbackGroupID(v)
+	})
+}
+
+// UpdateUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateUnavailableFallbackGroupID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateUnavailableFallbackGroupID()
+	})
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertOne) ClearUnavailableFallbackGroupID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearUnavailableFallbackGroupID()
+	})
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (u *GroupUpsertOne) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAllowedClientProtocols(v)
+	})
+}
+
+// UpdateAllowedClientProtocols sets the "allowed_client_protocols" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAllowedClientProtocols() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAllowedClientProtocols()
 	})
 }
 
@@ -4063,6 +4278,76 @@ func (u *GroupUpsertBulk) SetStatus(v string) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateStatus() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetIsDefault sets the "is_default" field.
+func (u *GroupUpsertBulk) SetIsDefault(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetIsDefault(v)
+	})
+}
+
+// UpdateIsDefault sets the "is_default" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateIsDefault() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateIsDefault()
+	})
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (u *GroupUpsertBulk) SetSessionIsolationEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSessionIsolationEnabled(v)
+	})
+}
+
+// UpdateSessionIsolationEnabled sets the "session_isolation_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSessionIsolationEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSessionIsolationEnabled()
+	})
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertBulk) SetUnavailableFallbackGroupID(v int64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetUnavailableFallbackGroupID(v)
+	})
+}
+
+// AddUnavailableFallbackGroupID adds v to the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertBulk) AddUnavailableFallbackGroupID(v int64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddUnavailableFallbackGroupID(v)
+	})
+}
+
+// UpdateUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateUnavailableFallbackGroupID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateUnavailableFallbackGroupID()
+	})
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (u *GroupUpsertBulk) ClearUnavailableFallbackGroupID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearUnavailableFallbackGroupID()
+	})
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (u *GroupUpsertBulk) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAllowedClientProtocols(v)
+	})
+}
+
+// UpdateAllowedClientProtocols sets the "allowed_client_protocols" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAllowedClientProtocols() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAllowedClientProtocols()
 	})
 }
 

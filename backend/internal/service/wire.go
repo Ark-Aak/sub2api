@@ -703,10 +703,14 @@ func ProvideAPIKeyService(
 	cfg *config.Config,
 	billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService,
+	schedulerCache SchedulerCache,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.SetConcurrencyService(concurrencyService)
+	if observer, ok := schedulerCache.(SchedulerAvailabilityObserver); ok {
+		svc.SetSchedulerAvailabilityObserver(observer)
+	}
 	return svc
 }
 

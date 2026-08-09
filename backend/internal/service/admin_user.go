@@ -118,6 +118,10 @@ func normalizeUserRole(role, fallback string) (string, error) {
 }
 
 func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInput) (*User, error) {
+	if !IsValidUserAPIKeyLimit(input.APIKeyLimit) {
+		return nil, ErrUserAPIKeyLimitInvalid
+	}
+
 	balance := 0.0
 	if input.Balance != nil {
 		balance = *input.Balance
@@ -139,6 +143,7 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		Balance:       balance,
 		Concurrency:   input.Concurrency,
 		RPMLimit:      input.RPMLimit,
+		APIKeyLimit:   input.APIKeyLimit,
 		Status:        StatusActive,
 		AllowedGroups: input.AllowedGroups,
 	}
@@ -254,6 +259,14 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if input.RPMLimit != nil {
 		user.RPMLimit = *input.RPMLimit
 		fields.RPMLimit = true
+	}
+
+	if input.APIKeyLimit != nil {
+		if !IsValidUserAPIKeyLimit(*input.APIKeyLimit) {
+			return nil, ErrUserAPIKeyLimitInvalid
+		}
+		user.APIKeyLimit = *input.APIKeyLimit
+		fields.APIKeyLimit = true
 	}
 
 	if input.AllowedGroups != nil {

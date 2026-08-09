@@ -509,7 +509,11 @@ export default {
         selectStatus: 'Select status',
         rpmLimit: 'Requests Per Minute (RPM)',
         rpmLimitPlaceholder: '0 = unlimited',
-        rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.'
+        rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.',
+        apiKeyLimit: 'API key count limit',
+        apiKeyLimitPlaceholder: '0 = unlimited',
+        apiKeyLimitHint: 'Limits API keys managed by the user. Internal managed keys are not counted. 0 = unlimited.',
+        apiKeyLimitInvalid: 'API key count limit must be a non-negative integer.'
       },
       columns: {
         user: 'User',
@@ -886,6 +890,26 @@ export default {
         privacySetOnly: 'Only allow accounts with privacy protection set',
         privacySetOnlyEnabled: 'Enabled — accounts with unset Privacy will be excluded',
         disabled: 'Disabled'
+      },
+      accessPolicy: {
+        title: 'Access and routing policies',
+        hint: 'Control client protocols, cross-key session ownership, and routing when a group is unavailable.',
+        defaultGroup: 'Platform default group',
+        defaultGroupHint: 'Only one active default is allowed per platform. Saving this group clears the previous default.',
+        defaultGroupInactiveHint: 'An inactive group cannot be the default and will be cleared when saved.',
+        sessionIsolation: 'Session isolation',
+        sessionIsolationHint: 'After an explicit session is first bound to a group, it cannot switch to another session-isolated group.',
+        clientProtocols: 'Allowed client protocols',
+        clientProtocolsHint: 'Unchecked protocols are rejected before account scheduling. Image endpoints are unaffected.',
+        unavailableFallback: 'Unavailable fallback group',
+        unavailableFallbackHint: 'Used before the platform default. It must be an active standard group on the same platform, and the fallback chain cannot contain a cycle.',
+        noFallback: 'Not specified (use platform default)',
+        protocols: {
+          anthropic_messages: { label: 'Anthropic Messages', hint: '/v1/messages and token counting endpoints' },
+          openai_responses: { label: 'OpenAI Responses', hint: '/v1/responses and related realtime endpoints' },
+          openai_chat_completions: { label: 'OpenAI Chat Completions', hint: '/v1/chat/completions compatibility endpoint' },
+          gemini_generate_content: { label: 'Gemini GenerateContent', hint: 'Native Gemini generateContent endpoint' }
+        }
       },
       form: {
         name: 'Name',

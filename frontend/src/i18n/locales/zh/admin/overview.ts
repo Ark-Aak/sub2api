@@ -574,7 +574,11 @@ export default {
         selectStatus: '选择状态',
         rpmLimit: '每分钟请求数 (RPM)',
         rpmLimitPlaceholder: '0 表示不限制',
-        rpmLimitHint: '该用户每分钟最大请求数，0 = 不限制；仅在所用分组未设置 rpm_limit 时作为兜底生效'
+        rpmLimitHint: '该用户每分钟最大请求数，0 = 不限制；仅在所用分组未设置 rpm_limit 时作为兜底生效',
+        apiKeyLimit: 'API 密钥数量上限',
+        apiKeyLimitPlaceholder: '0 表示不限制',
+        apiKeyLimitHint: '限制用户自行管理的 API 密钥数量；系统内部密钥不计入。0 = 不限制。',
+        apiKeyLimitInvalid: 'API 密钥数量上限必须是非负整数。'
       },
       adjustBalance: '调整余额',
       adjustConcurrency: '调整并发数',
@@ -960,6 +964,26 @@ export default {
         privacySetOnly: '仅允许隐私保护已设置的账号',
         privacySetOnlyEnabled: '已启用 — Privacy 未设置的账号将被排除',
         disabled: '未启用'
+      },
+      accessPolicy: {
+        title: '访问与路由策略',
+        hint: '控制客户端协议、跨密钥会话归属以及分组不可用时的路由。',
+        defaultGroup: '设为平台默认分组',
+        defaultGroupHint: '同一平台只能有一个启用中的默认分组；保存后会自动取消旧默认组。',
+        defaultGroupInactiveHint: '停用分组不能作为默认分组，保存时会自动取消。',
+        sessionIsolation: '会话隔离',
+        sessionIsolationHint: '显式会话首次绑定分组后，禁止切换到其他启用会话隔离的分组。',
+        clientProtocols: '允许的客户端协议',
+        clientProtocolsHint: '未勾选的协议会在进入账号调度前被拒绝；图片接口不受此设置影响。',
+        unavailableFallback: '不可用回退分组',
+        unavailableFallbackHint: '优先于平台默认组使用。只能选择同平台、启用中的标准分组，并会校验回退链路没有循环。',
+        noFallback: '不指定（使用平台默认组）',
+        protocols: {
+          anthropic_messages: { label: 'Anthropic Messages', hint: '/v1/messages 与 Token 计数接口' },
+          openai_responses: { label: 'OpenAI Responses', hint: '/v1/responses 与相关实时接口' },
+          openai_chat_completions: { label: 'OpenAI Chat Completions', hint: '/v1/chat/completions 兼容接口' },
+          gemini_generate_content: { label: 'Gemini GenerateContent', hint: 'Gemini 原生 generateContent 接口' }
+        }
       },
       enterGroupName: '请输入分组名称',
       optionalDescription: '可选描述',

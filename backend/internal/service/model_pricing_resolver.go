@@ -35,6 +35,9 @@ type ResolvedPricing struct {
 	// 是否支持缓存细分
 	SupportsCacheBreakdown bool
 
+	// 是否支持 service_tier（Fast/Flex）
+	SupportsServiceTier bool
+
 	// 渠道定价原始配置（用于区间模式下获取 ImageOutputPrice）
 	channelPricing *ChannelModelPricing
 }
@@ -92,6 +95,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		BasePricing:            basePricing,
 		Source:                 source,
 		SupportsCacheBreakdown: basePricing != nil && basePricing.SupportsCacheBreakdown,
+		SupportsServiceTier:    basePricing != nil && basePricing.SupportsServiceTier,
 	}
 
 	// 2. 如果有 GroupID，尝试渠道覆盖
@@ -99,6 +103,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		resolved.Source = PricingSourceChannel
 		resolved.channelPricing = chPricing
 		r.applyTokenOverrides(chPricing, resolved)
+		applyResolvedFastModeMultiplier(resolved, chPricing)
 	} else if input.GroupID != nil {
 		r.applyChannelOverrides(ctx, *input.GroupID, input.Model, resolved)
 	}
@@ -119,6 +124,9 @@ func (r *ModelPricingResolver) resolveBasePricing(model string) (*ModelPricing, 
 
 // applyChannelOverrides 应用渠道定价覆盖
 func (r *ModelPricingResolver) applyChannelOverrides(ctx context.Context, groupID int64, model string, resolved *ResolvedPricing) {
+	if r.channelService == nil {
+		return
+	}
 	chPricing := r.channelService.GetChannelModelPricing(ctx, groupID, model)
 	if chPricing == nil {
 		return
@@ -137,6 +145,7 @@ func (r *ModelPricingResolver) applyChannelOverrides(ctx context.Context, groupI
 	case BillingModePerRequest, BillingModeImage:
 		r.applyRequestTierOverrides(chPricing, resolved)
 	}
+	applyResolvedFastModeMultiplier(resolved, chPricing)
 }
 
 // applyTokenOverrides 应用 token 模式的渠道覆盖
@@ -224,6 +233,13 @@ func (r *ModelPricingResolver) applyRequestTierOverrides(chPricing *ChannelModel
 	}
 }
 
+func applyResolvedFastModeMultiplier(resolved *ResolvedPricing, chPricing *ChannelModelPricing) {
+	if resolved == nil || resolved.Mode != BillingModeToken {
+		return
+	}
+	applyChannelFastModeMultiplier(resolved.BasePricing, chPricing)
+}
+
 // filterValidIntervals 过滤掉所有价格字段都为空的无效 interval。
 // 前端可能创建了只有 min/max 但无价格的空 interval。
 func filterValidIntervals(intervals []PricingInterval) []PricingInterval {
@@ -285,6 +301,7 @@ func intervalToModelPricing(iv *PricingInterval, supportsCacheBreakdown bool, ch
 			pricing.ImageOutputPricePerToken = *chPricing.ImageOutputPrice
 		}
 		applyChannelImageInputPrice(chPricing, pricing)
+		applyChannelFastModeMultiplier(pricing, chPricing)
 	}
 	return pricing
 }

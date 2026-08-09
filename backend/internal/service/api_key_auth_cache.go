@@ -4,17 +4,20 @@ import "time"
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
-	Version     int                      `json:"version"`
-	APIKeyID    int64                    `json:"api_key_id"`
-	UserID      int64                    `json:"user_id"`
-	GroupID     *int64                   `json:"group_id,omitempty"`
-	Name        string                   `json:"name"`
-	Purpose     string                   `json:"purpose"`
-	Status      string                   `json:"status"`
-	IPWhitelist []string                 `json:"ip_whitelist,omitempty"`
-	IPBlacklist []string                 `json:"ip_blacklist,omitempty"`
-	User        APIKeyAuthUserSnapshot   `json:"user"`
-	Group       *APIKeyAuthGroupSnapshot `json:"group,omitempty"`
+	Version                               int                      `json:"version"`
+	APIKeyID                              int64                    `json:"api_key_id"`
+	UserID                                int64                    `json:"user_id"`
+	GroupID                               *int64                   `json:"group_id,omitempty"`
+	Name                                  string                   `json:"name"`
+	Purpose                               string                   `json:"purpose"`
+	Status                                string                   `json:"status"`
+	FastModePolicy                        string                   `json:"fast_mode_policy"`
+	ModelMapping                          map[string]string        `json:"model_mapping,omitempty"`
+	FallbackToDefaultGroupWhenUnavailable bool                     `json:"fallback_to_default_group_when_unavailable"`
+	IPWhitelist                           []string                 `json:"ip_whitelist,omitempty"`
+	IPBlacklist                           []string                 `json:"ip_blacklist,omitempty"`
+	User                                  APIKeyAuthUserSnapshot   `json:"user"`
+	Group                                 *APIKeyAuthGroupSnapshot `json:"group,omitempty"`
 
 	// Quota fields for API Key independent quota feature
 	Quota     float64 `json:"quota"`      // Quota limit in USD (0 = unlimited)
@@ -57,34 +60,38 @@ type APIKeyAuthUserSnapshot struct {
 
 // APIKeyAuthGroupSnapshot 分组快照
 type APIKeyAuthGroupSnapshot struct {
-	ID                              int64    `json:"id"`
-	Name                            string   `json:"name"`
-	Platform                        string   `json:"platform"`
-	IsExclusive                     bool     `json:"is_exclusive"`
-	Status                          string   `json:"status"`
-	SubscriptionType                string   `json:"subscription_type"`
-	RateMultiplier                  float64  `json:"rate_multiplier"`
-	DailyLimitUSD                   *float64 `json:"daily_limit_usd,omitempty"`
-	WeeklyLimitUSD                  *float64 `json:"weekly_limit_usd,omitempty"`
-	MonthlyLimitUSD                 *float64 `json:"monthly_limit_usd,omitempty"`
-	AllowImageGeneration            bool     `json:"allow_image_generation"`
-	AllowBatchImageGeneration       bool     `json:"allow_batch_image_generation"`
-	ImageRateIndependent            bool     `json:"image_rate_independent"`
-	ImageRateMultiplier             float64  `json:"image_rate_multiplier"`
-	ImagePrice1K                    *float64 `json:"image_price_1k,omitempty"`
-	ImagePrice2K                    *float64 `json:"image_price_2k,omitempty"`
-	ImagePrice4K                    *float64 `json:"image_price_4k,omitempty"`
-	NovelAIPricePerAnlas            float64  `json:"novelai_price_per_anlas"`
-	NovelAIBaseFee                  float64  `json:"novelai_base_fee"`
-	VideoRateIndependent            bool     `json:"video_rate_independent"`
-	VideoRateMultiplier             float64  `json:"video_rate_multiplier"`
-	VideoPrice480P                  *float64 `json:"video_price_480p,omitempty"`
-	VideoPrice720P                  *float64 `json:"video_price_720p,omitempty"`
-	VideoPrice1080P                 *float64 `json:"video_price_1080p,omitempty"`
-	WebSearchPricePerCall           *float64 `json:"web_search_price_per_call,omitempty"`
-	ClaudeCodeOnly                  bool     `json:"claude_code_only"`
-	FallbackGroupID                 *int64   `json:"fallback_group_id,omitempty"`
-	FallbackGroupIDOnInvalidRequest *int64   `json:"fallback_group_id_on_invalid_request,omitempty"`
+	ID                              int64                 `json:"id"`
+	Name                            string                `json:"name"`
+	Platform                        string                `json:"platform"`
+	IsExclusive                     bool                  `json:"is_exclusive"`
+	IsDefault                       bool                  `json:"is_default"`
+	Status                          string                `json:"status"`
+	SessionIsolationEnabled         bool                  `json:"session_isolation_enabled"`
+	UnavailableFallbackGroupID      *int64                `json:"unavailable_fallback_group_id,omitempty"`
+	AllowedClientProtocols          []GroupClientProtocol `json:"allowed_client_protocols"`
+	SubscriptionType                string                `json:"subscription_type"`
+	RateMultiplier                  float64               `json:"rate_multiplier"`
+	DailyLimitUSD                   *float64              `json:"daily_limit_usd,omitempty"`
+	WeeklyLimitUSD                  *float64              `json:"weekly_limit_usd,omitempty"`
+	MonthlyLimitUSD                 *float64              `json:"monthly_limit_usd,omitempty"`
+	AllowImageGeneration            bool                  `json:"allow_image_generation"`
+	AllowBatchImageGeneration       bool                  `json:"allow_batch_image_generation"`
+	ImageRateIndependent            bool                  `json:"image_rate_independent"`
+	ImageRateMultiplier             float64               `json:"image_rate_multiplier"`
+	ImagePrice1K                    *float64              `json:"image_price_1k,omitempty"`
+	ImagePrice2K                    *float64              `json:"image_price_2k,omitempty"`
+	ImagePrice4K                    *float64              `json:"image_price_4k,omitempty"`
+	NovelAIPricePerAnlas            float64               `json:"novelai_price_per_anlas"`
+	NovelAIBaseFee                  float64               `json:"novelai_base_fee"`
+	VideoRateIndependent            bool                  `json:"video_rate_independent"`
+	VideoRateMultiplier             float64               `json:"video_rate_multiplier"`
+	VideoPrice480P                  *float64              `json:"video_price_480p,omitempty"`
+	VideoPrice720P                  *float64              `json:"video_price_720p,omitempty"`
+	VideoPrice1080P                 *float64              `json:"video_price_1080p,omitempty"`
+	WebSearchPricePerCall           *float64              `json:"web_search_price_per_call,omitempty"`
+	ClaudeCodeOnly                  bool                  `json:"claude_code_only"`
+	FallbackGroupID                 *int64                `json:"fallback_group_id,omitempty"`
+	FallbackGroupIDOnInvalidRequest *int64                `json:"fallback_group_id_on_invalid_request,omitempty"`
 
 	// Model routing is used by gateway account selection, so it must be part of auth cache snapshot.
 	// Only anthropic groups use these fields; others may leave them empty.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateIntervals, type IntervalFormEntry } from '../types'
+import { toNullableNumber, validateIntervals, type IntervalFormEntry } from '../types'
 
 function makeInterval(over: Partial<IntervalFormEntry>): IntervalFormEntry {
   return {
@@ -79,5 +79,14 @@ describe('validateIntervals', () => {
       ]
       expect(validateIntervals(intervals, 'image', t)).toContain('maxGreaterThanMin')
     })
+  })
+})
+
+describe('toNullableNumber', () => {
+  it('preserves channel Fast multipliers without MTok conversion', () => {
+    expect(toNullableNumber('1.25')).toBe(1.25)
+    expect(toNullableNumber(0)).toBe(0)
+    expect(toNullableNumber('')).toBeNull()
+    expect(toNullableNumber('not-a-number')).toBeNull()
   })
 })

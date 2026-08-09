@@ -39,11 +39,18 @@ var (
 	ErrAvatarNotImage           = infraerrors.BadRequest("AVATAR_NOT_IMAGE", "avatar content must be an image")
 	ErrIdentityProviderInvalid  = infraerrors.BadRequest("IDENTITY_PROVIDER_INVALID", "identity provider is invalid")
 	ErrIdentityRedirectInvalid  = infraerrors.BadRequest("IDENTITY_REDIRECT_INVALID", "identity redirect path is invalid")
+	ErrUserAPIKeyLimitInvalid   = infraerrors.BadRequest("INVALID_API_KEY_LIMIT", fmt.Sprintf("api key limit must be between 0 and %d", MaxUserAPIKeyLimit))
 	ErrIdentityUnbindLastMethod = infraerrors.Conflict(
 		"IDENTITY_UNBIND_LAST_METHOD",
 		"bind another sign-in method before unbinding this provider",
 	)
 )
+
+const MaxUserAPIKeyLimit = 2_147_483_647
+
+func IsValidUserAPIKeyLimit(limit int) bool {
+	return limit >= 0 && int64(limit) <= int64(MaxUserAPIKeyLimit)
+}
 
 const (
 	maxNotifyEmails      = 3 // Maximum number of notification emails per user
@@ -104,6 +111,7 @@ type UserUpdateFields struct {
 	Status       bool
 	Concurrency  bool
 	RPMLimit     bool
+	APIKeyLimit  bool
 	SignupSource bool
 	LastLoginAt  bool
 	LastActiveAt bool

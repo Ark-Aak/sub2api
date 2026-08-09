@@ -89,6 +89,7 @@ export interface User {
   frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
+  api_key_limit?: number // Maximum user-managed API keys (0 = unlimited)
   status: 'active' | 'disabled' // Account status
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
   balance_notify_enabled: boolean
@@ -521,6 +522,14 @@ export interface PaginationConfig {
 
 export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'novelai' | 'composite'
 
+export type GroupClientProtocol =
+  | 'anthropic_messages'
+  | 'openai_responses'
+  | 'openai_chat_completions'
+  | 'gemini_generate_content'
+
+export type ApiKeyFastModePolicy = 'follow_request' | 'force_on' | 'force_off'
+
 export type SubscriptionType = 'standard' | 'subscription'
 
 export interface OpenAIMessagesDispatchModelConfig {
@@ -545,7 +554,11 @@ export interface Group {
   max_reasoning_effort?: string // OpenAI/Codex reasoning ceiling; empty means unlimited
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   is_exclusive: boolean
+  is_default: boolean
   status: 'active' | 'inactive'
+  session_isolation_enabled: boolean
+  unavailable_fallback_group_id: number | null
+  allowed_client_protocols: GroupClientProtocol[]
   subscription_type: SubscriptionType
   daily_limit_usd: number | null
   weekly_limit_usd: number | null
@@ -690,6 +703,9 @@ export interface ApiKey {
   name: string
   group_id: number | null
   status: 'active' | 'inactive' | 'quota_exhausted' | 'expired'
+  fast_mode_policy: ApiKeyFastModePolicy
+  model_mapping: Record<string, string>
+  fallback_to_default_group_when_unavailable: boolean
   ip_whitelist: string[]
   ip_blacklist: string[]
   last_used_at: string | null
@@ -726,6 +742,9 @@ export interface CreateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  fast_mode_policy?: ApiKeyFastModePolicy
+  model_mapping?: Record<string, string>
+  fallback_to_default_group_when_unavailable?: boolean
 }
 
 export interface UpdateApiKeyRequest {
@@ -741,6 +760,9 @@ export interface UpdateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
+  fast_mode_policy?: ApiKeyFastModePolicy
+  model_mapping?: Record<string, string>
+  fallback_to_default_group_when_unavailable?: boolean
 }
 
 export interface CreateGroupRequest {
@@ -749,6 +771,10 @@ export interface CreateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  is_default?: boolean
+  session_isolation_enabled?: boolean
+  unavailable_fallback_group_id?: number | null
+  allowed_client_protocols?: GroupClientProtocol[]
   subscription_type?: SubscriptionType
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
@@ -805,6 +831,10 @@ export interface UpdateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  is_default?: boolean
+  session_isolation_enabled?: boolean
+  unavailable_fallback_group_id?: number | null
+  allowed_client_protocols?: GroupClientProtocol[]
   status?: 'active' | 'inactive'
   subscription_type?: SubscriptionType
   daily_limit_usd?: number | null
@@ -1903,6 +1933,30 @@ export interface UserSpendingRankingResponse {
   end_date: string
 }
 
+export interface UsageRankingItem {
+  rank: number
+  user_id: number
+  display_name: string
+  avatar_url: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  total_tokens: number
+  actual_cost: number
+}
+
+export interface UsageRankingResponse {
+  ranking: UsageRankingItem[]
+  total_requests: number
+  total_tokens: number
+  total_actual_cost: number
+  start_date: string
+  end_date: string
+  limit: number
+}
+
 export interface ApiKeyUsageTrendPoint {
   date: string
   api_key_id: number
@@ -1922,6 +1976,7 @@ export interface UpdateUserRequest {
   balance?: number
   concurrency?: number
   rpm_limit?: number
+  api_key_limit?: number
   status?: 'active' | 'disabled'
   allowed_groups?: number[] | null
   // 用户专属分组倍率配置 (group_id -> rate_multiplier | null)

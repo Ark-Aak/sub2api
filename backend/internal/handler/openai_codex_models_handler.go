@@ -39,6 +39,14 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	switchCount := 0
 	var lastUpstreamErr error
+	clientETag := c.GetHeader("If-None-Match")
+	upstreamETag := clientETag
+	hasExactAliases := service.HasExactAPIKeyModelAliases(apiKey.ModelMapping)
+	if hasExactAliases {
+		// The client ETag describes our alias-expanded representation, not the
+		// upstream body. Fetch a body and evaluate the condition locally.
+		upstreamETag = ""
+	}
 
 	for {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)
@@ -56,7 +64,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		// 让 ops 错误日志携带实际选中的上游账号，便于定位失效账号（#4544）。
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		manifest, err := h.gatewayService.FetchCodexModelsManifest(c.Request.Context(), account, c.Query("client_version"), c.GetHeader("If-None-Match"))
+		manifest, err := h.gatewayService.FetchCodexModelsManifest(c.Request.Context(), account, c.Query("client_version"), upstreamETag)
 		if err != nil {
 			if c.Request.Context().Err() != nil {
 				return
@@ -72,6 +80,13 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		}
 		if c.Request.Context().Err() != nil {
 			return
+		}
+		if hasExactAliases {
+			manifest, err = service.ApplyAPIKeyAliasesToCodexModelsManifest(manifest, apiKey.ModelMapping, clientETag)
+			if err != nil {
+				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Failed to apply API key model aliases to Codex models manifest")
+				return
+			}
 		}
 
 		if manifest.ETag != "" {

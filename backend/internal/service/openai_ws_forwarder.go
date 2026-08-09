@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
@@ -219,12 +220,22 @@ type OpenAIWSIngressHooks struct {
 	MaxReasoningEffort string
 	// ReasoningEffortMappings rewrites explicit effort values for this WS session.
 	ReasoningEffortMappings []ReasoningEffortMapping
-	BeforeTurn              func(turn int) error
-	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// ResolveFastModePolicy refreshes the per-key policy at each turn of a
+	// long-lived connection. Returning an invalid value falls back to follow_request.
+	ResolveFastModePolicy func(turn int) string
+	BeforeTurn            func(turn int) error
+	BeforeRequest         func(turn int, payload []byte, originalModel string) error
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
 	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
+}
+
+func openAIWSFastModePolicyContext(ctx context.Context, hooks *OpenAIWSIngressHooks, turn int) context.Context {
+	if hooks == nil || hooks.ResolveFastModePolicy == nil {
+		return ctx
+	}
+	return withAPIKeyFastModePolicy(ctx, hooks.ResolveFastModePolicy(turn))
 }
 
 func (s *OpenAIGatewayService) getOpenAIWSConnPool() *openAIWSConnPool {
@@ -396,4 +407,21 @@ func (s *OpenAIGatewayService) openAIWSAcquireTimeout() time.Duration {
 		dial = 10 * time.Second
 	}
 	return dial + 2*time.Second
+}
+
+// BindResponseSessionOwner records response IDs returned to the client so a
+// later previous_response_id request observes the same group ownership.
+func (s *OpenAIGatewayService) BindResponseSessionOwner(ctx context.Context, c *gin.Context, responseID string) error {
+	if s == nil || c == nil {
+		return nil
+	}
+	apiKey := getAPIKeyFromContext(c)
+	if apiKey == nil || apiKey.UserID <= 0 {
+		return nil
+	}
+	responseHash := DeriveSessionHashFromSeed(responseID)
+	if responseHash == "" {
+		return nil
+	}
+	return s.EnsureSessionIsolation(ctx, apiKey, apiKey.UserID, SessionIsolationSourceOpenAIPreviousResponse, responseHash)
 }

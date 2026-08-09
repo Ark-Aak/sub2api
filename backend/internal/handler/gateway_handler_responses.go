@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -163,6 +164,27 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		APIKeyID:  apiKey.ID,
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
+	if isolationSessionHash := metadataSessionIsolationHash(parsedReq.MetadataUserID); isolationSessionHash != "" {
+		if err := h.ensureGatewaySessionIsolation(requestCtx, apiKey, subject.UserID, service.SessionIsolationSourceGateway, isolationSessionHash); err != nil {
+			if isSessionIsolationConflict(err) {
+				h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.SessionIsolationConflictMessage)
+			} else {
+				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
+			}
+			return
+		}
+	}
+	if previousResponseID := strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()); previousResponseID != "" {
+		previousResponseHash := service.DeriveSessionHashFromSeed(previousResponseID)
+		if err := h.ensureGatewaySessionIsolation(requestCtx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAIPreviousResponse, previousResponseHash); err != nil {
+			if isSessionIsolationConflict(err) {
+				h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.SessionIsolationConflictMessage)
+			} else {
+				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
+			}
+			return
+		}
+	}
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
@@ -310,6 +332,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				zap.Error(err),
 			)
 			return
+		}
+		if result != nil && strings.TrimSpace(result.ResponseID) != "" {
+			responseHash := service.DeriveSessionHashFromSeed(result.ResponseID)
+			if bindErr := h.ensureGatewaySessionIsolation(requestCtx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAIPreviousResponse, responseHash); bindErr != nil {
+				reqLog.Warn("gateway.responses.bind_response_session_owner_failed",
+					zap.String("response_id", result.ResponseID),
+					zap.Error(bindErr),
+				)
+			}
 		}
 
 		// 6. Record usage

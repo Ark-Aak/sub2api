@@ -163,6 +163,8 @@ func apiKeyAuth(apiKeyService *service.APIKeyService, cfg *config.Config) gin.Ha
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
+		apiKey = apiKeyService.ApplyGatewayGroupFallback(c.Request.Context(), apiKey)
+		SetOpsFallbackAPIKey(c, apiKey)
 		if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 			return
 		}
@@ -170,7 +172,12 @@ func apiKeyAuth(apiKeyService *service.APIKeyService, cfg *config.Config) gin.Ha
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		ctx = context.WithValue(ctx, ctxkey.APIKeyFastModePolicy, apiKey.FastModePolicy)
 		c.Request = c.Request.WithContext(ctx)
+		modelResponseWriter := applyAPIKeyModelRedirect(c, apiKey)
+		if modelResponseWriter != nil {
+			defer modelResponseWriter.finalize()
+		}
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed

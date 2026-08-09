@@ -109,6 +109,8 @@ type ChannelMappingResult struct {
 	ChannelID          int64  // 渠道 ID（0 = 无渠道关联）
 	Mapped             bool   // 是否发生了映射
 	BillingModelSource string // 计费模型来源（"requested" / "upstream" / "channel_mapped"）
+	ClientModel        string
+	APIKeyRedirected   bool
 }
 
 // BuildModelMappingChain 根据映射结果和上游实际模型构建映射链描述。
@@ -116,16 +118,28 @@ type ChannelMappingResult struct {
 // upstreamModel: 上游实际使用的模型名（ForwardResult.UpstreamModel）。
 // 返回空字符串表示无映射。
 func (r ChannelMappingResult) BuildModelMappingChain(reqModel, upstreamModel string) string {
-	if !r.Mapped {
-		if upstreamModel != "" && upstreamModel != reqModel {
-			return reqModel + "→" + upstreamModel
-		}
-		return ""
+	stages := make([]string, 0, 4)
+	if r.APIKeyRedirected {
+		stages = append(stages, r.ClientModel)
 	}
-	if upstreamModel != "" && upstreamModel != r.MappedModel {
-		return reqModel + "→" + r.MappedModel + "→" + upstreamModel
+	stages = append(stages, reqModel)
+	if r.Mapped {
+		stages = append(stages, r.MappedModel)
 	}
-	return reqModel + "→" + r.MappedModel
+	stages = append(stages, upstreamModel)
+	return buildModelMappingChain(stages...)
+}
+
+func (r ChannelMappingResult) WithAPIKeyModelRedirect(ctx context.Context, requestedModel string) ChannelMappingResult {
+	trace, ok := APIKeyModelRedirectTraceFromContext(ctx)
+	if !ok {
+		return r
+	}
+	r.ClientModel = trace.ClientModel
+	r.APIKeyRedirected = true
+	RegisterAPIKeyModelRedirectStage(ctx, requestedModel)
+	RegisterAPIKeyModelRedirectStage(ctx, r.MappedModel)
+	return r
 }
 
 // ToUsageFields 将渠道映射结果转为使用记录字段
@@ -667,7 +681,45 @@ func checkBillingModeRequirements(p ChannelModelPricing) error {
 			)
 		}
 	}
+	if p.FastModeMultiplier != nil {
+		if !strings.EqualFold(strings.TrimSpace(p.Platform), PlatformOpenAI) {
+			return infraerrors.BadRequest(
+				"FAST_MODE_MULTIPLIER_UNSUPPORTED_PLATFORM",
+				"fast_mode_multiplier is only supported for OpenAI pricing",
+			)
+		}
+		mode := p.BillingMode
+		if mode == "" {
+			mode = BillingModeToken
+		}
+		if mode != BillingModeToken {
+			return infraerrors.BadRequest(
+				"FAST_MODE_MULTIPLIER_UNSUPPORTED_BILLING_MODE",
+				"fast_mode_multiplier is only supported for token billing mode",
+			)
+		}
+		if !channelPricingHasExplicitPrice(p) {
+			return infraerrors.BadRequest(
+				"FAST_MODE_MULTIPLIER_MISSING_PRICE",
+				"fast_mode_multiplier requires at least one explicit price",
+			)
+		}
+	}
 	return nil
+}
+
+func channelPricingHasExplicitPrice(p ChannelModelPricing) bool {
+	if p.InputPrice != nil || p.OutputPrice != nil || p.CacheWritePrice != nil || p.CacheReadPrice != nil ||
+		p.ImageInputPrice != nil || p.ImageOutputPrice != nil || p.PerRequestPrice != nil {
+		return true
+	}
+	for _, interval := range p.Intervals {
+		if interval.InputPrice != nil || interval.OutputPrice != nil || interval.CacheWritePrice != nil ||
+			interval.CacheReadPrice != nil || interval.PerRequestPrice != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func checkPricesNotNegative(p ChannelModelPricing) error {
@@ -676,6 +728,7 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 		val   *float64
 	}{
 		{"input_price", p.InputPrice},
+		{"fast_mode_multiplier", p.FastModeMultiplier},
 		{"output_price", p.OutputPrice},
 		{"cache_write_price", p.CacheWritePrice},
 		{"cache_read_price", p.CacheReadPrice},
@@ -689,6 +742,18 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 		}
 	}
 	return nil
+}
+
+func validateAccountStatsPricingEntries(pricing []ChannelModelPricing) error {
+	for _, p := range pricing {
+		if p.FastModeMultiplier != nil {
+			return infraerrors.BadRequest(
+				"ACCOUNT_STATS_FAST_MODE_MULTIPLIER_UNSUPPORTED",
+				"fast_mode_multiplier is not supported for account stats pricing",
+			)
+		}
+	}
+	return validatePricingEntries(pricing)
 }
 
 func checkIntervalsHavePrices(p ChannelModelPricing) error {
@@ -749,7 +814,7 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 		return nil, err
 	}
 	for i, rule := range channel.AccountStatsPricingRules {
-		if err := validatePricingEntries(rule.Pricing); err != nil {
+		if err := validateAccountStatsPricingEntries(rule.Pricing); err != nil {
 			return nil, fmt.Errorf("account stats pricing rule #%d: %w", i+1, err)
 		}
 	}
@@ -793,7 +858,7 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 		return nil, err
 	}
 	for i, rule := range channel.AccountStatsPricingRules {
-		if err := validatePricingEntries(rule.Pricing); err != nil {
+		if err := validateAccountStatsPricingEntries(rule.Pricing); err != nil {
 			return nil, fmt.Errorf("account stats pricing rule #%d: %w", i+1, err)
 		}
 	}

@@ -115,6 +115,21 @@ func Status(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldStatus, v))
 }
 
+// IsDefault applies equality check predicate on the "is_default" field. It's identical to IsDefaultEQ.
+func IsDefault(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldIsDefault, v))
+}
+
+// SessionIsolationEnabled applies equality check predicate on the "session_isolation_enabled" field. It's identical to SessionIsolationEnabledEQ.
+func SessionIsolationEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSessionIsolationEnabled, v))
+}
+
+// UnavailableFallbackGroupID applies equality check predicate on the "unavailable_fallback_group_id" field. It's identical to UnavailableFallbackGroupIDEQ.
+func UnavailableFallbackGroupID(v int64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldUnavailableFallbackGroupID, v))
+}
+
 // DuplicateOperationID applies equality check predicate on the "duplicate_operation_id" field. It's identical to DuplicateOperationIDEQ.
 func DuplicateOperationID(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldDuplicateOperationID, v))
@@ -878,6 +893,76 @@ func StatusEqualFold(v string) predicate.Group {
 // StatusContainsFold applies the ContainsFold predicate on the "status" field.
 func StatusContainsFold(v string) predicate.Group {
 	return predicate.Group(sql.FieldContainsFold(FieldStatus, v))
+}
+
+// IsDefaultEQ applies the EQ predicate on the "is_default" field.
+func IsDefaultEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldIsDefault, v))
+}
+
+// IsDefaultNEQ applies the NEQ predicate on the "is_default" field.
+func IsDefaultNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldIsDefault, v))
+}
+
+// SessionIsolationEnabledEQ applies the EQ predicate on the "session_isolation_enabled" field.
+func SessionIsolationEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSessionIsolationEnabled, v))
+}
+
+// SessionIsolationEnabledNEQ applies the NEQ predicate on the "session_isolation_enabled" field.
+func SessionIsolationEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSessionIsolationEnabled, v))
+}
+
+// UnavailableFallbackGroupIDEQ applies the EQ predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDEQ(v int64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDNEQ applies the NEQ predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDNEQ(v int64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDIn applies the In predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDIn(vs ...int64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldUnavailableFallbackGroupID, vs...))
+}
+
+// UnavailableFallbackGroupIDNotIn applies the NotIn predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDNotIn(vs ...int64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldUnavailableFallbackGroupID, vs...))
+}
+
+// UnavailableFallbackGroupIDGT applies the GT predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDGT(v int64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDGTE applies the GTE predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDGTE(v int64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDLT applies the LT predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDLT(v int64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDLTE applies the LTE predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDLTE(v int64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldUnavailableFallbackGroupID, v))
+}
+
+// UnavailableFallbackGroupIDIsNil applies the IsNil predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldUnavailableFallbackGroupID))
+}
+
+// UnavailableFallbackGroupIDNotNil applies the NotNil predicate on the "unavailable_fallback_group_id" field.
+func UnavailableFallbackGroupIDNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldUnavailableFallbackGroupID))
 }
 
 // DuplicateOperationIDEQ applies the EQ predicate on the "duplicate_operation_id" field.

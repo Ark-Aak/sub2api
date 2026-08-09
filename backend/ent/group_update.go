@@ -208,6 +208,73 @@ func (_u *GroupUpdate) SetNillableStatus(v *string) *GroupUpdate {
 	return _u
 }
 
+// SetIsDefault sets the "is_default" field.
+func (_u *GroupUpdate) SetIsDefault(v bool) *GroupUpdate {
+	_u.mutation.SetIsDefault(v)
+	return _u
+}
+
+// SetNillableIsDefault sets the "is_default" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableIsDefault(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetIsDefault(*v)
+	}
+	return _u
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (_u *GroupUpdate) SetSessionIsolationEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetSessionIsolationEnabled(v)
+	return _u
+}
+
+// SetNillableSessionIsolationEnabled sets the "session_isolation_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableSessionIsolationEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetSessionIsolationEnabled(*v)
+	}
+	return _u
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdate) SetUnavailableFallbackGroupID(v int64) *GroupUpdate {
+	_u.mutation.ResetUnavailableFallbackGroupID()
+	_u.mutation.SetUnavailableFallbackGroupID(v)
+	return _u
+}
+
+// SetNillableUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableUnavailableFallbackGroupID(v *int64) *GroupUpdate {
+	if v != nil {
+		_u.SetUnavailableFallbackGroupID(*v)
+	}
+	return _u
+}
+
+// AddUnavailableFallbackGroupID adds value to the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdate) AddUnavailableFallbackGroupID(v int64) *GroupUpdate {
+	_u.mutation.AddUnavailableFallbackGroupID(v)
+	return _u
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdate) ClearUnavailableFallbackGroupID() *GroupUpdate {
+	_u.mutation.ClearUnavailableFallbackGroupID()
+	return _u
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (_u *GroupUpdate) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpdate {
+	_u.mutation.SetAllowedClientProtocols(v)
+	return _u
+}
+
+// AppendAllowedClientProtocols appends value to the "allowed_client_protocols" field.
+func (_u *GroupUpdate) AppendAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpdate {
+	_u.mutation.AppendAllowedClientProtocols(v)
+	return _u
+}
+
 // SetPlatform sets the "platform" field.
 func (_u *GroupUpdate) SetPlatform(v string) *GroupUpdate {
 	_u.mutation.SetPlatform(v)
@@ -1416,6 +1483,29 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.IsDefault(); ok {
+		_spec.SetField(group.FieldIsDefault, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SessionIsolationEnabled(); ok {
+		_spec.SetField(group.FieldSessionIsolationEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.UnavailableFallbackGroupID(); ok {
+		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedUnavailableFallbackGroupID(); ok {
+		_spec.AddField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
+	}
+	if _u.mutation.UnavailableFallbackGroupIDCleared() {
+		_spec.ClearField(group.FieldUnavailableFallbackGroupID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.AllowedClientProtocols(); ok {
+		_spec.SetField(group.FieldAllowedClientProtocols, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAllowedClientProtocols(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldAllowedClientProtocols, value)
+		})
+	}
 	if _u.mutation.DuplicateOperationIDCleared() {
 		_spec.ClearField(group.FieldDuplicateOperationID, field.TypeString)
 	}
@@ -2152,6 +2242,73 @@ func (_u *GroupUpdateOne) SetNillableStatus(v *string) *GroupUpdateOne {
 	if v != nil {
 		_u.SetStatus(*v)
 	}
+	return _u
+}
+
+// SetIsDefault sets the "is_default" field.
+func (_u *GroupUpdateOne) SetIsDefault(v bool) *GroupUpdateOne {
+	_u.mutation.SetIsDefault(v)
+	return _u
+}
+
+// SetNillableIsDefault sets the "is_default" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableIsDefault(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetIsDefault(*v)
+	}
+	return _u
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (_u *GroupUpdateOne) SetSessionIsolationEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetSessionIsolationEnabled(v)
+	return _u
+}
+
+// SetNillableSessionIsolationEnabled sets the "session_isolation_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableSessionIsolationEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetSessionIsolationEnabled(*v)
+	}
+	return _u
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdateOne) SetUnavailableFallbackGroupID(v int64) *GroupUpdateOne {
+	_u.mutation.ResetUnavailableFallbackGroupID()
+	_u.mutation.SetUnavailableFallbackGroupID(v)
+	return _u
+}
+
+// SetNillableUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableUnavailableFallbackGroupID(v *int64) *GroupUpdateOne {
+	if v != nil {
+		_u.SetUnavailableFallbackGroupID(*v)
+	}
+	return _u
+}
+
+// AddUnavailableFallbackGroupID adds value to the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdateOne) AddUnavailableFallbackGroupID(v int64) *GroupUpdateOne {
+	_u.mutation.AddUnavailableFallbackGroupID(v)
+	return _u
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (_u *GroupUpdateOne) ClearUnavailableFallbackGroupID() *GroupUpdateOne {
+	_u.mutation.ClearUnavailableFallbackGroupID()
+	return _u
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (_u *GroupUpdateOne) SetAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpdateOne {
+	_u.mutation.SetAllowedClientProtocols(v)
+	return _u
+}
+
+// AppendAllowedClientProtocols appends value to the "allowed_client_protocols" field.
+func (_u *GroupUpdateOne) AppendAllowedClientProtocols(v []domain.GroupClientProtocol) *GroupUpdateOne {
+	_u.mutation.AppendAllowedClientProtocols(v)
 	return _u
 }
 
@@ -3392,6 +3549,29 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(group.FieldStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.IsDefault(); ok {
+		_spec.SetField(group.FieldIsDefault, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SessionIsolationEnabled(); ok {
+		_spec.SetField(group.FieldSessionIsolationEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.UnavailableFallbackGroupID(); ok {
+		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedUnavailableFallbackGroupID(); ok {
+		_spec.AddField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
+	}
+	if _u.mutation.UnavailableFallbackGroupIDCleared() {
+		_spec.ClearField(group.FieldUnavailableFallbackGroupID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.AllowedClientProtocols(); ok {
+		_spec.SetField(group.FieldAllowedClientProtocols, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAllowedClientProtocols(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldAllowedClientProtocols, value)
+		})
 	}
 	if _u.mutation.DuplicateOperationIDCleared() {
 		_spec.ClearField(group.FieldDuplicateOperationID, field.TypeString)

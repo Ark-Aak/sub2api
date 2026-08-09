@@ -143,6 +143,61 @@ func TestSchedulerCacheSnapshotAccountIDReusePreservesPayloadAndMembers(t *testi
 	require.Nil(t, missing)
 }
 
+func TestSchedulerCacheAvailabilityCountsUniqueSnapshotMembers(t *testing.T) {
+	ctx := context.Background()
+	cache := newSchedulerCacheUnit(t)
+	bucket := service.SchedulerBucket{GroupID: 170, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+
+	accountIDs, err := cache.SetSnapshotAndReturnAccountIDs(ctx, bucket, token, []service.Account{
+		{ID: 1701, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey},
+		{ID: 1702, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey},
+		{ID: 1701, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1701, 1702, 1701}, accountIDs)
+
+	observation, found, err := cache.GetAvailabilityObservation(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, 2, observation.AvailableCount)
+	require.False(t, observation.ObservedAt.IsZero())
+}
+
+func TestSchedulerCacheAvailabilityLifecycleForEmptyRetiredAndReopenedBucket(t *testing.T) {
+	ctx := context.Background()
+	cache := newSchedulerCacheUnit(t)
+	bucket := service.SchedulerBucket{GroupID: 171, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	require.NoError(t, cache.SetSnapshot(ctx, bucket, token, nil))
+	observation, found, err := cache.GetAvailabilityObservation(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Zero(t, observation.AvailableCount)
+
+	require.NoError(t, cache.RetireBucket(ctx, bucket))
+	_, found, err = cache.GetAvailabilityObservation(ctx, bucket)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	reopened, err := cache.ReopenBucket(ctx, bucket)
+	require.NoError(t, err)
+	_, found, err = cache.GetAvailabilityObservation(ctx, bucket)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	require.NoError(t, cache.SetSnapshot(ctx, bucket, reopened, []service.Account{{
+		ID: 1711, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+	}}))
+	observation, found, err = cache.GetAvailabilityObservation(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, 1, observation.AvailableCount)
+}
+
 func TestSchedulerCacheSetSnapshotMatchesIDPublishing(t *testing.T) {
 	ctx := context.Background()
 	cache, _ := newSchedulerCacheUnitWithRedis(t)
@@ -695,7 +750,7 @@ func TestSchedulerCacheActivationIsFencedAfterRetire(t *testing.T) {
 	require.NoError(t, cache.RetireBucket(ctx, bucket))
 	_, err = cache.ReopenBucket(ctx, bucket)
 	require.NoError(t, err)
-	err = cache.activateSnapshotVersion(ctx, bucket, token, version)
+	err = cache.activateSnapshotVersion(ctx, bucket, token, version, 1)
 	require.ErrorIs(t, err, service.ErrSchedulerBucketWriteFenced)
 
 	exists, err := cache.rdb.Exists(ctx, schedulerSnapshotKey(bucket, version)).Result()

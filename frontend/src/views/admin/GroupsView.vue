@@ -595,6 +595,16 @@
           </div>
         </div>
 
+        <GroupAccessPolicyFields
+          :platform="createForm.platform"
+          status="active"
+          :groups="policyGroups"
+          v-model:is-default="createForm.is_default"
+          v-model:session-isolation-enabled="createForm.session_isolation_enabled"
+          v-model:unavailable-fallback-group-id="createForm.unavailable_fallback_group_id"
+          v-model:allowed-client-protocols="createForm.allowed_client_protocols"
+        />
+
         <div class="border-t pt-4">
           <div class="mb-3 flex items-center justify-between gap-3">
             <div>
@@ -2117,6 +2127,17 @@
           <label class="input-label">{{ t("admin.groups.form.status") }}</label>
           <Select v-model="editForm.status" :options="editStatusOptions" />
         </div>
+
+        <GroupAccessPolicyFields
+          :platform="editForm.platform"
+          :status="editForm.status"
+          :groups="policyGroups"
+          :current-group-id="editingGroup.id"
+          v-model:is-default="editForm.is_default"
+          v-model:session-isolation-enabled="editForm.session_isolation_enabled"
+          v-model:unavailable-fallback-group-id="editForm.unavailable_fallback_group_id"
+          v-model:allowed-client-protocols="editForm.allowed_client_protocols"
+        />
 
         <div class="border-t pt-4">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -3895,6 +3916,7 @@ import type {
   CompositeRouteDecision,
   CompositeRouteEndpoint,
   CompositeRouteMatchType,
+  GroupClientProtocol,
   GroupPlatform,
 } from "@/types";
 import type { Column } from "@/components/common/types";
@@ -3912,11 +3934,16 @@ import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipl
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
+import GroupAccessPolicyFields from "@/components/admin/group/GroupAccessPolicyFields.vue";
 import { VueDraggable } from "vue-draggable-plus";
 import { createStableObjectKeyResolver } from "@/utils/stableObjectKey";
 import { extractApiErrorMessage } from "@/utils/apiError";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
 import { getPersistedPageSize } from "@/composables/usePersistedPageSize";
+import {
+  defaultGroupClientProtocols,
+  setGroupClientProtocol,
+} from "@/utils/groupClientProtocols";
 import {
   createDefaultMessagesDispatchFormState,
   messagesDispatchConfigToFormState,
@@ -4312,6 +4339,7 @@ const copyAccountsGroupOptionsForEdit = computed(() => {
 });
 
 const groups = ref<AdminGroup[]>([]);
+const policyGroups = ref<AdminGroup[]>([]);
 const loading = ref(false);
 type GroupUsageSummary = {
   today_cost: number;
@@ -4433,6 +4461,10 @@ const createForm = reactive({
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
   is_exclusive: false,
+  is_default: false,
+  session_isolation_enabled: false,
+  unavailable_fallback_group_id: null as number | null,
+  allowed_client_protocols: defaultGroupClientProtocols("anthropic") as GroupClientProtocol[],
   // 图片生成计费配置
   allow_image_generation: false,
   allow_batch_image_generation: false,
@@ -4780,6 +4812,10 @@ const editForm = reactive({
   rate_multiplier: 1.0,
   is_exclusive: false,
   status: "active" as "active" | "inactive",
+  is_default: false,
+  session_isolation_enabled: false,
+  unavailable_fallback_group_id: null as number | null,
+  allowed_client_protocols: defaultGroupClientProtocols("anthropic") as GroupClientProtocol[],
   // 图片生成计费配置
   allow_image_generation: false,
   allow_batch_image_generation: false,
@@ -5107,6 +5143,14 @@ const loadGroups = async () => {
   }
 };
 
+const loadPolicyGroups = async () => {
+  try {
+    policyGroups.value = await adminAPI.groups.getAll();
+  } catch (error) {
+    console.error("Error loading groups for access policies:", error);
+  }
+};
+
 const formatCost = (cost: number): string => {
   if (cost >= 1000) return cost.toFixed(0);
   if (cost >= 100) return cost.toFixed(1);
@@ -5199,6 +5243,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 
 const openCreateModal = () => {
   showCreateModal.value = true;
+  void loadPolicyGroups();
   loadModelsListCandidates("create", 0, createForm.platform);
 };
 
@@ -5213,6 +5258,10 @@ const closeCreateModal = () => {
   createForm.platform = "anthropic";
   createForm.rate_multiplier = 1.0;
   createForm.is_exclusive = false;
+  createForm.is_default = false;
+  createForm.session_isolation_enabled = false;
+  createForm.unavailable_fallback_group_id = null;
+  createForm.allowed_client_protocols = defaultGroupClientProtocols("anthropic");
   createForm.allow_image_generation = false;
   createForm.allow_batch_image_generation = false;
   createForm.image_rate_independent = false;
@@ -5374,6 +5423,7 @@ const handleCreateGroup = async () => {
     appStore.showSuccess(t("admin.groups.groupCreated"));
     closeCreateModal();
     loadGroups();
+    void loadPolicyGroups();
     // Only advance tour if active, on submit step, and creation succeeded
     if (onboardingStore.isCurrentStep('[data-tour="group-form-submit"]')) {
       onboardingStore.nextStep(500);
@@ -5397,6 +5447,10 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.rate_multiplier = group.rate_multiplier;
   editForm.is_exclusive = group.is_exclusive;
   editForm.status = group.status;
+  editForm.is_default = group.is_default ?? false;
+  editForm.session_isolation_enabled = group.session_isolation_enabled ?? false;
+  editForm.unavailable_fallback_group_id = group.unavailable_fallback_group_id ?? null;
+  editForm.allowed_client_protocols = [...(group.allowed_client_protocols || defaultGroupClientProtocols(group.platform))];
   editForm.allow_image_generation = group.allow_image_generation ?? false;
   editForm.allow_batch_image_generation =
     group.allow_batch_image_generation ?? false;
@@ -5464,6 +5518,7 @@ const handleEdit = async (group: AdminGroup) => {
     group.model_routing,
   );
   loadModelsListCandidates("edit", group.id, group.platform);
+  void loadPolicyGroups();
   showEditModal.value = true;
 };
 
@@ -5488,6 +5543,10 @@ const closeEditModal = () => {
   editForm.video_price_720p = null;
   editForm.video_price_1080p = null;
   editForm.web_search_price_per_call = null;
+  editForm.is_default = false;
+  editForm.session_isolation_enabled = false;
+  editForm.unavailable_fallback_group_id = null;
+  editForm.allowed_client_protocols = defaultGroupClientProtocols("anthropic");
   resetMessagesDispatchFormState(editForm);
   editForm.allow_live = false;
   resetModelsListState(editModelsListState);
@@ -5521,6 +5580,10 @@ const handleUpdateGroup = async () => {
         editForm.fallback_group_id_on_invalid_request === null
           ? 0
           : editForm.fallback_group_id_on_invalid_request,
+      unavailable_fallback_group_id:
+        editForm.unavailable_fallback_group_id === null
+          ? 0
+          : editForm.unavailable_fallback_group_id,
       model_routing: convertRoutingRulesToApiFormat(
         editModelRoutingRules.value,
       ),
@@ -5591,6 +5654,7 @@ const handleUpdateGroup = async () => {
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
     loadGroups();
+    void loadPolicyGroups();
   } catch (error: any) {
     appStore.showError(
       error.response?.data?.detail || t("admin.groups.failedToUpdate"),
@@ -5861,6 +5925,8 @@ const confirmDelete = async () => {
 watch(
   () => createForm.platform,
   (newVal) => {
+    createForm.allowed_client_protocols = defaultGroupClientProtocols(newVal);
+    createForm.unavailable_fallback_group_id = null;
     if (!["anthropic", "antigravity"].includes(newVal)) {
       createForm.fallback_group_id_on_invalid_request = null;
     }
@@ -5970,6 +6036,57 @@ watch(
   }
 )
 
+watch(
+  () => createForm.allowed_client_protocols.includes("anthropic_messages"),
+  (enabled) => {
+    if (createForm.platform === "openai" && createForm.allow_messages_dispatch !== enabled) {
+      createForm.allow_messages_dispatch = enabled;
+    }
+  },
+);
+
+watch(
+  () => createForm.allow_messages_dispatch,
+  (enabled) => {
+    if (createForm.platform === "openai") {
+      createForm.allowed_client_protocols = setGroupClientProtocol(
+        createForm.allowed_client_protocols,
+        "anthropic_messages",
+        enabled,
+      );
+    }
+  },
+);
+
+watch(
+  () => editForm.allowed_client_protocols.includes("anthropic_messages"),
+  (enabled) => {
+    if (editForm.platform === "openai" && editForm.allow_messages_dispatch !== enabled) {
+      editForm.allow_messages_dispatch = enabled;
+    }
+  },
+);
+
+watch(
+  () => editForm.allow_messages_dispatch,
+  (enabled) => {
+    if (editForm.platform === "openai") {
+      editForm.allowed_client_protocols = setGroupClientProtocol(
+        editForm.allowed_client_protocols,
+        "anthropic_messages",
+        enabled,
+      );
+    }
+  },
+);
+
+watch(
+  () => editForm.status,
+  (status) => {
+    if (status !== "active") editForm.is_default = false;
+  },
+);
+
 // 点击外部关闭账号搜索下拉框
 const handleClickOutside = (event: MouseEvent) => {
   const target = event.target as HTMLElement;
@@ -6030,6 +6147,7 @@ const saveSortOrder = async () => {
 
 onMounted(() => {
   loadGroups();
+  void loadPolicyGroups();
   void loadLiveCapability();
   loadModelsListCandidates("create", 0, createForm.platform);
   document.addEventListener("click", handleClickOutside);

@@ -113,6 +113,40 @@ func (_c *APIKeyCreate) SetNillableStatus(v *string) *APIKeyCreate {
 	return _c
 }
 
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (_c *APIKeyCreate) SetFastModePolicy(v string) *APIKeyCreate {
+	_c.mutation.SetFastModePolicy(v)
+	return _c
+}
+
+// SetNillableFastModePolicy sets the "fast_mode_policy" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableFastModePolicy(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetFastModePolicy(*v)
+	}
+	return _c
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (_c *APIKeyCreate) SetModelMapping(v map[string]string) *APIKeyCreate {
+	_c.mutation.SetModelMapping(v)
+	return _c
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (_c *APIKeyCreate) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyCreate {
+	_c.mutation.SetFallbackToDefaultGroupWhenUnavailable(v)
+	return _c
+}
+
+// SetNillableFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableFallbackToDefaultGroupWhenUnavailable(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetFallbackToDefaultGroupWhenUnavailable(*v)
+	}
+	return _c
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (_c *APIKeyCreate) SetLastUsedAt(v time.Time) *APIKeyCreate {
 	_c.mutation.SetLastUsedAt(v)
@@ -387,6 +421,18 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.FastModePolicy(); !ok {
+		v := apikey.DefaultFastModePolicy
+		_c.mutation.SetFastModePolicy(v)
+	}
+	if _, ok := _c.mutation.ModelMapping(); !ok {
+		v := apikey.DefaultModelMapping
+		_c.mutation.SetModelMapping(v)
+	}
+	if _, ok := _c.mutation.FallbackToDefaultGroupWhenUnavailable(); !ok {
+		v := apikey.DefaultFallbackToDefaultGroupWhenUnavailable
+		_c.mutation.SetFallbackToDefaultGroupWhenUnavailable(v)
+	}
 	if _, ok := _c.mutation.Quota(); !ok {
 		v := apikey.DefaultQuota
 		_c.mutation.SetQuota(v)
@@ -456,6 +502,20 @@ func (_c *APIKeyCreate) check() error {
 		if err := apikey.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.FastModePolicy(); !ok {
+		return &ValidationError{Name: "fast_mode_policy", err: errors.New(`ent: missing required field "APIKey.fast_mode_policy"`)}
+	}
+	if v, ok := _c.mutation.FastModePolicy(); ok {
+		if err := apikey.FastModePolicyValidator(v); err != nil {
+			return &ValidationError{Name: "fast_mode_policy", err: fmt.Errorf(`ent: validator failed for field "APIKey.fast_mode_policy": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.ModelMapping(); !ok {
+		return &ValidationError{Name: "model_mapping", err: errors.New(`ent: missing required field "APIKey.model_mapping"`)}
+	}
+	if _, ok := _c.mutation.FallbackToDefaultGroupWhenUnavailable(); !ok {
+		return &ValidationError{Name: "fallback_to_default_group_when_unavailable", err: errors.New(`ent: missing required field "APIKey.fallback_to_default_group_when_unavailable"`)}
 	}
 	if _, ok := _c.mutation.Quota(); !ok {
 		return &ValidationError{Name: "quota", err: errors.New(`ent: missing required field "APIKey.quota"`)}
@@ -534,6 +594,18 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.FastModePolicy(); ok {
+		_spec.SetField(apikey.FieldFastModePolicy, field.TypeString, value)
+		_node.FastModePolicy = value
+	}
+	if value, ok := _c.mutation.ModelMapping(); ok {
+		_spec.SetField(apikey.FieldModelMapping, field.TypeJSON, value)
+		_node.ModelMapping = value
+	}
+	if value, ok := _c.mutation.FallbackToDefaultGroupWhenUnavailable(); ok {
+		_spec.SetField(apikey.FieldFallbackToDefaultGroupWhenUnavailable, field.TypeBool, value)
+		_node.FallbackToDefaultGroupWhenUnavailable = value
 	}
 	if value, ok := _c.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)
@@ -790,6 +862,42 @@ func (u *APIKeyUpsert) SetStatus(v string) *APIKeyUpsert {
 // UpdateStatus sets the "status" field to the value that was provided on create.
 func (u *APIKeyUpsert) UpdateStatus() *APIKeyUpsert {
 	u.SetExcluded(apikey.FieldStatus)
+	return u
+}
+
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (u *APIKeyUpsert) SetFastModePolicy(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldFastModePolicy, v)
+	return u
+}
+
+// UpdateFastModePolicy sets the "fast_mode_policy" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateFastModePolicy() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldFastModePolicy)
+	return u
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (u *APIKeyUpsert) SetModelMapping(v map[string]string) *APIKeyUpsert {
+	u.Set(apikey.FieldModelMapping, v)
+	return u
+}
+
+// UpdateModelMapping sets the "model_mapping" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateModelMapping() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldModelMapping)
+	return u
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (u *APIKeyUpsert) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldFallbackToDefaultGroupWhenUnavailable, v)
+	return u
+}
+
+// UpdateFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateFallbackToDefaultGroupWhenUnavailable() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldFallbackToDefaultGroupWhenUnavailable)
 	return u
 }
 
@@ -1217,6 +1325,48 @@ func (u *APIKeyUpsertOne) SetStatus(v string) *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) UpdateStatus() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (u *APIKeyUpsertOne) SetFastModePolicy(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetFastModePolicy(v)
+	})
+}
+
+// UpdateFastModePolicy sets the "fast_mode_policy" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateFastModePolicy() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateFastModePolicy()
+	})
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (u *APIKeyUpsertOne) SetModelMapping(v map[string]string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetModelMapping(v)
+	})
+}
+
+// UpdateModelMapping sets the "model_mapping" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateModelMapping() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateModelMapping()
+	})
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (u *APIKeyUpsertOne) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetFallbackToDefaultGroupWhenUnavailable(v)
+	})
+}
+
+// UpdateFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateFallbackToDefaultGroupWhenUnavailable() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateFallbackToDefaultGroupWhenUnavailable()
 	})
 }
 
@@ -1855,6 +2005,48 @@ func (u *APIKeyUpsertBulk) SetStatus(v string) *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) UpdateStatus() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (u *APIKeyUpsertBulk) SetFastModePolicy(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetFastModePolicy(v)
+	})
+}
+
+// UpdateFastModePolicy sets the "fast_mode_policy" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateFastModePolicy() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateFastModePolicy()
+	})
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (u *APIKeyUpsertBulk) SetModelMapping(v map[string]string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetModelMapping(v)
+	})
+}
+
+// UpdateModelMapping sets the "model_mapping" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateModelMapping() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateModelMapping()
+	})
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (u *APIKeyUpsertBulk) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetFallbackToDefaultGroupWhenUnavailable(v)
+	})
+}
+
+// UpdateFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateFallbackToDefaultGroupWhenUnavailable() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateFallbackToDefaultGroupWhenUnavailable()
 	})
 }
 

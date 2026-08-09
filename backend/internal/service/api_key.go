@@ -27,6 +27,27 @@ const (
 	APIKeyPurposeOnlineImage = "online_image"
 )
 
+const (
+	APIKeyFastModePolicyFollowRequest = "follow_request"
+	APIKeyFastModePolicyForceOn       = "force_on"
+	APIKeyFastModePolicyForceOff      = "force_off"
+)
+
+// NormalizeAPIKeyFastModePolicy validates the per-key Fast mode policy. Empty
+// values are accepted for backward-compatible clients and mean follow_request.
+func NormalizeAPIKeyFastModePolicy(value string) (string, bool) {
+	switch strings.TrimSpace(value) {
+	case "", APIKeyFastModePolicyFollowRequest:
+		return APIKeyFastModePolicyFollowRequest, true
+	case APIKeyFastModePolicyForceOn:
+		return APIKeyFastModePolicyForceOn, true
+	case APIKeyFastModePolicyForceOff:
+		return APIKeyFastModePolicyForceOff, true
+	default:
+		return "", false
+	}
+}
+
 // Rate limit window durations
 const (
 	RateLimitWindow5h = 5 * time.Hour
@@ -41,15 +62,18 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
-	ID          int64
-	UserID      int64
-	Key         string
-	Name        string
-	Purpose     string
-	GroupID     *int64
-	Status      string
-	IPWhitelist []string
-	IPBlacklist []string
+	ID                                    int64
+	UserID                                int64
+	Key                                   string
+	Name                                  string
+	Purpose                               string
+	GroupID                               *int64
+	Status                                string
+	FastModePolicy                        string
+	ModelMapping                          map[string]string
+	FallbackToDefaultGroupWhenUnavailable bool
+	IPWhitelist                           []string
+	IPBlacklist                           []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`

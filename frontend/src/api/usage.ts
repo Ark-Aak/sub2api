@@ -15,7 +15,8 @@ import type {
   UsageRequestType,
   UserErrorRequest,
   UserErrorRequestDetail,
-  UserErrorListParams
+  UserErrorListParams,
+  UsageRankingResponse
 } from '@/types'
 
 // ==================== Dashboard Types ====================
@@ -261,6 +262,19 @@ export async function getDashboardStats(): Promise<UserDashboardStats> {
   return data
 }
 
+export async function getRanking(params?: {
+  start_date?: string
+  end_date?: string
+  limit?: number
+  timezone?: string
+}, options?: { signal?: AbortSignal }): Promise<UsageRankingResponse> {
+  const { data } = await apiClient.get<UsageRankingResponse>('/usage/ranking', {
+    params,
+    signal: options?.signal
+  })
+  return data
+}
+
 /**
  * Get user usage trend data
  * @param params - Query parameters for filtering
@@ -377,6 +391,7 @@ export const usageAPI = {
   getById,
   // Dashboard
   getDashboardStats,
+  getRanking,
   getDashboardTrend,
   getDashboardModels,
   getMyApiKeyDailyUsage,

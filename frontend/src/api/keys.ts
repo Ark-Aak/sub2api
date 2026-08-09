@@ -65,7 +65,11 @@ export async function create(
   ipBlacklist?: string[],
   quota?: number,
   expiresInDays?: number,
-  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number }
+  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number },
+  policyData?: Pick<
+    CreateApiKeyRequest,
+    'fast_mode_policy' | 'model_mapping' | 'fallback_to_default_group_when_unavailable'
+  >
 ): Promise<ApiKey> {
   const payload: CreateApiKeyRequest = { name }
   if (groupId !== undefined) {
@@ -94,6 +98,12 @@ export async function create(
   }
   if (rateLimitData?.rate_limit_7d && rateLimitData.rate_limit_7d > 0) {
     payload.rate_limit_7d = rateLimitData.rate_limit_7d
+  }
+  if (policyData) {
+    payload.fast_mode_policy = policyData.fast_mode_policy
+    payload.model_mapping = policyData.model_mapping
+    payload.fallback_to_default_group_when_unavailable =
+      policyData.fallback_to_default_group_when_unavailable
   }
 
   const { data } = await apiClient.post<ApiKey>('/keys', payload)

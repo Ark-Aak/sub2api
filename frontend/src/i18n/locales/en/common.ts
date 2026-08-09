@@ -156,6 +156,7 @@ export default {
     batchImage: 'Batch Images',
     onlineImage: 'Online Images',
     usage: 'Usage',
+    usageRanking: 'Usage Ranking',
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',

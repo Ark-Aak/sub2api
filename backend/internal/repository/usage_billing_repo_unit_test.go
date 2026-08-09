@@ -22,7 +22,7 @@ const (
 	releaseBatchImageHoldSQL    = `(?s)UPDATE users\s+SET balance = balance \+ \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
 	userExistsForBillingSQL     = `(?s)SELECT 1\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL`
 	transactionNowSQL           = `SELECT NOW\(\)`
-	spendablePackagesSQL        = `(?s)SELECT id, remaining_amount, daily_limit_usd, weekly_limit_usd, monthly_limit_usd,.*FROM user_balance_packages.*FOR UPDATE`
+	spendablePackagesSQL        = `(?s)SELECT id, daily_limit_usd, weekly_limit_usd, monthly_limit_usd,.*FROM user_balance_packages.*FOR UPDATE`
 	availablePackagesSQL        = `(?s)SELECT COALESCE\(SUM\(LEAST\(.*FROM user_balance_packages p.*p.user_id=\$1`
 	balancePackageLedgerSQL     = `(?s)INSERT INTO balance_package_ledger`
 	balancePackageHoldExistsSQL = `SELECT 1 FROM balance_package_holds WHERE batch_id=\$1 AND api_key_id=\$2 LIMIT 1`
@@ -34,7 +34,7 @@ func expectNoSpendableBalancePackages(mock sqlmock.Sqlmock, now time.Time, userI
 	mock.ExpectQuery(spendablePackagesSQL).
 		WithArgs(userID, now).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "remaining_amount", "daily_limit_usd", "weekly_limit_usd", "monthly_limit_usd",
+			"id", "daily_limit_usd", "weekly_limit_usd", "monthly_limit_usd",
 			"daily_usage_usd", "weekly_usage_usd", "monthly_usage_usd",
 			"daily_window_start", "weekly_window_start", "monthly_window_start",
 		}))

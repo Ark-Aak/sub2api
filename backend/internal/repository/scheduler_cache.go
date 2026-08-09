@@ -25,6 +25,7 @@ const (
 	schedulerVersionPrefix         = "sched:ver:"
 	schedulerEpochPrefix           = "sched:epoch:"
 	schedulerRetiredPrefix         = "sched:retired:"
+	schedulerAvailabilityPrefix    = "sched:availability:"
 	schedulerSnapshotPrefix        = "sched:"
 	schedulerLockPrefix            = "sched:lock:"
 
@@ -120,6 +121,7 @@ if currentActive ~= false then
     redis.call('EXPIRE', ARGV[2] .. currentActive, tonumber(ARGV[3]))
 end
 redis.call('DEL', KEYS[4], KEYS[5])
+redis.call('DEL', KEYS[6])
 return currentEpoch
 `)
 
@@ -155,6 +157,7 @@ if currentActive ~= false then
     redis.call('EXPIRE', ARGV[2] .. currentActive, tonumber(ARGV[3]))
 end
 redis.call('DEL', KEYS[4], KEYS[5])
+redis.call('DEL', KEYS[6])
 return currentEpoch
 `)
 
@@ -176,11 +179,14 @@ return 0
 	// KEYS[4] = snapshotKey   (新写入的快照 key)
 	// KEYS[5] = epochKey
 	// KEYS[6] = retiredKey
+	// KEYS[7] = availability observation hash
 	// ARGV[1] = 新版本号字符串
 	// ARGV[2] = bucket 字符串 (用于 SADD)
 	// ARGV[3] = 快照 key 前缀 (用于构造旧快照 key)
 	// ARGV[4] = 宽限期 TTL 秒数
 	// ARGV[5] = writer epoch
+	// ARGV[6] = available account count
+	// ARGV[7] = observation Unix milliseconds
 	//
 	// 返回 1 = 已激活, 0 = 版本过旧未激活
 	activateSnapshotScript = redis.NewScript(`
@@ -210,6 +216,7 @@ end
 redis.call('SET', KEYS[1], ARGV[1])
 redis.call('SET', KEYS[2], '1')
 redis.call('SADD', KEYS[3], ARGV[2])
+redis.call('HSET', KEYS[7], 'available_count', ARGV[6], 'observed_at_ms', ARGV[7])
 
 if currentActive ~= false and currentActive ~= ARGV[1] then
 	redis.call('EXPIRE', ARGV[3] .. currentActive, tonumber(ARGV[4]))
@@ -331,6 +338,7 @@ func (c *schedulerCache) RetireBucket(ctx context.Context, bucket service.Schedu
 		schedulerBucketSetKey,
 		schedulerBucketKey(schedulerReadyPrefix, bucket),
 		schedulerBucketKey(schedulerActivePrefix, bucket),
+		schedulerBucketKey(schedulerAvailabilityPrefix, bucket),
 	}, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds).Int64()
 	if err != nil {
 		return err
@@ -349,6 +357,7 @@ func (c *schedulerCache) ReopenBucket(ctx context.Context, bucket service.Schedu
 		schedulerBucketSetKey,
 		schedulerBucketKey(schedulerReadyPrefix, bucket),
 		schedulerBucketKey(schedulerActivePrefix, bucket),
+		schedulerBucketKey(schedulerAvailabilityPrefix, bucket),
 	}, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds).Int64()
 	if err != nil {
 		return service.SchedulerBucketWriteToken{}, err
@@ -421,10 +430,11 @@ func (c *schedulerCache) SetSnapshot(ctx context.Context, bucket service.Schedul
 	}
 	// 快照成员最终只依赖可编码账号的有序 ID；直接复用 ID 路径，避免为
 	// 随后立即丢弃的完整 Account 再分配一份临时切片。
-	if _, err := c.writeSnapshotVersionAndReturnAccountIDs(ctx, bucket, version, accounts); err != nil {
+	accountIDs, err := c.writeSnapshotVersionAndReturnAccountIDs(ctx, bucket, version, accounts)
+	if err != nil {
 		return err
 	}
-	return c.activateSnapshotVersion(ctx, bucket, token, version)
+	return c.activateSnapshotVersion(ctx, bucket, token, version, schedulerUniqueAccountIDCount(accountIDs))
 }
 
 // SetSnapshotAndReturnAccountIDs 完整发布快照，并返回实际成功编码并写入的有序账号 ID。
@@ -442,7 +452,7 @@ func (c *schedulerCache) SetSnapshotAndReturnAccountIDs(ctx context.Context, buc
 	if err != nil {
 		return nil, err
 	}
-	if err := c.activateSnapshotVersion(ctx, bucket, token, version); err != nil {
+	if err := c.activateSnapshotVersion(ctx, bucket, token, version, schedulerUniqueAccountIDCount(accountIDs)); err != nil {
 		return nil, err
 	}
 	return accountIDs, nil
@@ -461,7 +471,7 @@ func (c *schedulerCache) SetSnapshotByAccountIDs(ctx context.Context, bucket ser
 	if err := c.writeSnapshotAccountIDs(ctx, bucket, version, accountIDs); err != nil {
 		return err
 	}
-	return c.activateSnapshotVersion(ctx, bucket, token, version)
+	return c.activateSnapshotVersion(ctx, bucket, token, version, schedulerUniqueAccountIDCount(accountIDs))
 }
 
 func (c *schedulerCache) allocateSnapshotVersion(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken) (string, error) {
@@ -511,6 +521,17 @@ func schedulerSnapshotMembers(accountIDs []int64) []redis.Z {
 	return members
 }
 
+func schedulerUniqueAccountIDCount(accountIDs []int64) int {
+	if len(accountIDs) < 2 {
+		return len(accountIDs)
+	}
+	unique := make(map[int64]struct{}, len(accountIDs))
+	for _, accountID := range accountIDs {
+		unique[accountID] = struct{}{}
+	}
+	return len(unique)
+}
+
 func (c *schedulerCache) writeSnapshotMembers(ctx context.Context, bucket service.SchedulerBucket, version string, members []redis.Z) error {
 	if len(members) == 0 {
 		return nil
@@ -528,7 +549,7 @@ func (c *schedulerCache) writeSnapshotMembers(ctx context.Context, bucket servic
 	return err
 }
 
-func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken, version string) error {
+func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket service.SchedulerBucket, token service.SchedulerBucketWriteToken, version string, availableCount int) error {
 	snapshotKey := schedulerSnapshotKey(bucket, version)
 	// Phase 2: 原子 CAS 切换版本，同时再次校验退休状态与 writer epoch。
 	// Lua 脚本保证：仅当新版本 >= 当前激活版本时才切换 active 指针，
@@ -545,8 +566,9 @@ func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket ser
 		snapshotKey,
 		schedulerBucketKey(schedulerEpochPrefix, bucket),
 		schedulerBucketKey(schedulerRetiredPrefix, bucket),
+		schedulerBucketKey(schedulerAvailabilityPrefix, bucket),
 	}
-	args := []any{version, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds, token.Epoch}
+	args := []any{version, bucket.String(), snapshotKeyPrefix, snapshotGraceTTLSeconds, token.Epoch, availableCount, time.Now().UnixMilli()}
 
 	result, err := activateSnapshotScript.Run(ctx, c.rdb, keys, args...).Int64()
 	if err != nil {
@@ -554,6 +576,35 @@ func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket ser
 	}
 	return schedulerBucketWriteResultError(result, bucket)
 }
+
+func (c *schedulerCache) GetAvailabilityObservation(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerAvailabilityObservation, bool, error) {
+	values, err := c.rdb.HMGet(
+		ctx,
+		schedulerBucketKey(schedulerAvailabilityPrefix, bucket),
+		"available_count",
+		"observed_at_ms",
+	).Result()
+	if err != nil {
+		return service.SchedulerAvailabilityObservation{}, false, err
+	}
+	if len(values) != 2 || values[0] == nil || values[1] == nil {
+		return service.SchedulerAvailabilityObservation{}, false, nil
+	}
+	availableCount, err := strconv.Atoi(fmt.Sprint(values[0]))
+	if err != nil || availableCount < 0 {
+		return service.SchedulerAvailabilityObservation{}, false, fmt.Errorf("invalid scheduler availability count for %s", bucket.String())
+	}
+	observedAtMS, err := strconv.ParseInt(fmt.Sprint(values[1]), 10, 64)
+	if err != nil || observedAtMS <= 0 {
+		return service.SchedulerAvailabilityObservation{}, false, fmt.Errorf("invalid scheduler availability timestamp for %s", bucket.String())
+	}
+	return service.SchedulerAvailabilityObservation{
+		AvailableCount: availableCount,
+		ObservedAt:     time.UnixMilli(observedAtMS),
+	}, true, nil
+}
+
+var _ service.SchedulerAvailabilityObserver = (*schedulerCache)(nil)
 
 func schedulerBucketWriteResultError(result int64, bucket service.SchedulerBucket) error {
 	switch result {

@@ -134,6 +134,40 @@ func (_u *APIKeyUpdate) SetNillableStatus(v *string) *APIKeyUpdate {
 	return _u
 }
 
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (_u *APIKeyUpdate) SetFastModePolicy(v string) *APIKeyUpdate {
+	_u.mutation.SetFastModePolicy(v)
+	return _u
+}
+
+// SetNillableFastModePolicy sets the "fast_mode_policy" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableFastModePolicy(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetFastModePolicy(*v)
+	}
+	return _u
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (_u *APIKeyUpdate) SetModelMapping(v map[string]string) *APIKeyUpdate {
+	_u.mutation.SetModelMapping(v)
+	return _u
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (_u *APIKeyUpdate) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyUpdate {
+	_u.mutation.SetFallbackToDefaultGroupWhenUnavailable(v)
+	return _u
+}
+
+// SetNillableFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableFallbackToDefaultGroupWhenUnavailable(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetFallbackToDefaultGroupWhenUnavailable(*v)
+	}
+	return _u
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (_u *APIKeyUpdate) SetLastUsedAt(v time.Time) *APIKeyUpdate {
 	_u.mutation.SetLastUsedAt(v)
@@ -560,6 +594,11 @@ func (_u *APIKeyUpdate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.FastModePolicy(); ok {
+		if err := apikey.FastModePolicyValidator(v); err != nil {
+			return &ValidationError{Name: "fast_mode_policy", err: fmt.Errorf(`ent: validator failed for field "APIKey.fast_mode_policy": %w`, err)}
+		}
+	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "APIKey.user"`)
 	}
@@ -595,6 +634,15 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.FastModePolicy(); ok {
+		_spec.SetField(apikey.FieldFastModePolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ModelMapping(); ok {
+		_spec.SetField(apikey.FieldModelMapping, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.FallbackToDefaultGroupWhenUnavailable(); ok {
+		_spec.SetField(apikey.FieldFallbackToDefaultGroupWhenUnavailable, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)
@@ -917,6 +965,40 @@ func (_u *APIKeyUpdateOne) SetStatus(v string) *APIKeyUpdateOne {
 func (_u *APIKeyUpdateOne) SetNillableStatus(v *string) *APIKeyUpdateOne {
 	if v != nil {
 		_u.SetStatus(*v)
+	}
+	return _u
+}
+
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (_u *APIKeyUpdateOne) SetFastModePolicy(v string) *APIKeyUpdateOne {
+	_u.mutation.SetFastModePolicy(v)
+	return _u
+}
+
+// SetNillableFastModePolicy sets the "fast_mode_policy" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableFastModePolicy(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetFastModePolicy(*v)
+	}
+	return _u
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (_u *APIKeyUpdateOne) SetModelMapping(v map[string]string) *APIKeyUpdateOne {
+	_u.mutation.SetModelMapping(v)
+	return _u
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (_u *APIKeyUpdateOne) SetFallbackToDefaultGroupWhenUnavailable(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetFallbackToDefaultGroupWhenUnavailable(v)
+	return _u
+}
+
+// SetNillableFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableFallbackToDefaultGroupWhenUnavailable(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetFallbackToDefaultGroupWhenUnavailable(*v)
 	}
 	return _u
 }
@@ -1360,6 +1442,11 @@ func (_u *APIKeyUpdateOne) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.FastModePolicy(); ok {
+		if err := apikey.FastModePolicyValidator(v); err != nil {
+			return &ValidationError{Name: "fast_mode_policy", err: fmt.Errorf(`ent: validator failed for field "APIKey.fast_mode_policy": %w`, err)}
+		}
+	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "APIKey.user"`)
 	}
@@ -1412,6 +1499,15 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.FastModePolicy(); ok {
+		_spec.SetField(apikey.FieldFastModePolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ModelMapping(); ok {
+		_spec.SetField(apikey.FieldModelMapping, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.FallbackToDefaultGroupWhenUnavailable(); ok {
+		_spec.SetField(apikey.FieldFallbackToDefaultGroupWhenUnavailable, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)

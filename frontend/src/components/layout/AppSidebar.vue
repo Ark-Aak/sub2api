@@ -715,6 +715,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/online-images', label: t('nav.onlineImage'), icon: OnlineImageIcon, hideInSimpleMode: true },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
+    { path: '/usage-ranking', label: t('nav.usageRanking'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
     { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
     { path: '/balance-packages', label: t('nav.myBalancePackages'), icon: CreditCardIcon, hideInSimpleMode: true },

@@ -437,14 +437,14 @@ func (s *sparkShadowGroupRepoStub) ListActiveByPlatform(_ context.Context, _ str
 }
 
 // TestCreateShadow_DefaultGroupBinding 验证外审 F4:未指定 group_ids 时
-// 影子回落绑定 openai-default 组(否则无组、组内路由选不到)。
+// 影子优先绑定显式平台默认组(否则无组、组内路由选不到)。
 func TestCreateShadow_DefaultGroupBinding(t *testing.T) {
 	ctx := context.Background()
 	repo := newSparkShadowRepoStub()
 	groupRepo := &sparkShadowGroupRepoStub{
 		groups: []Group{
 			{ID: 99, Name: PlatformOpenAI + "-default"},
-			{ID: 7, Name: "some-other-group"},
+			{ID: 7, Name: "configured-default", Platform: PlatformOpenAI, Status: StatusActive, IsDefault: true},
 		},
 	}
 	svc := &adminServiceImpl{accountRepo: repo, groupRepo: groupRepo}
@@ -457,7 +457,7 @@ func TestCreateShadow_DefaultGroupBinding(t *testing.T) {
 
 	shadow, err := svc.CreateShadow(ctx, parent.ID, ShadowOptions{Name: "grp-shadow"})
 	require.NoError(t, err)
-	require.Equal(t, []int64{99}, repo.groupsOf[shadow.ID], "未指定分组应回落绑定 openai-default(id=99)")
+	require.Equal(t, []int64{7}, repo.groupsOf[shadow.ID], "未指定分组应优先绑定显式平台默认组(id=7)")
 }
 
 // TestCreateShadow_InheritsParentGroups 验证外审 G1:未指定 group_ids 时

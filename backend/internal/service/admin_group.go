@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -306,6 +307,19 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
+	allowedClientProtocols := input.AllowedClientProtocols
+	if allowedClientProtocols == nil {
+		allowedClientProtocols = defaultGroupClientProtocols(platform)
+		if platform == PlatformOpenAI {
+			allowedClientProtocols = setGroupClientProtocol(allowedClientProtocols, GroupClientProtocolAnthropicMessages, input.AllowMessagesDispatch)
+		}
+	} else {
+		var err error
+		allowedClientProtocols, err = normalizeExplicitGroupClientProtocols(platform, allowedClientProtocols)
+		if err != nil {
+			return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_ALLOWED_CLIENT_PROTOCOLS", "%v", err)
+		}
+	}
 	maxReasoningEffort, err := normalizeMaxReasoningEffortForPlatform(platform, input.MaxReasoningEffort)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_MAX_REASONING_EFFORT", "%v", err)
@@ -421,6 +435,15 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 			return nil, err
 		}
 	}
+	unavailableFallbackGroupID := input.UnavailableFallbackGroupID
+	if unavailableFallbackGroupID != nil && *unavailableFallbackGroupID <= 0 {
+		unavailableFallbackGroupID = nil
+	}
+	if unavailableFallbackGroupID != nil {
+		if err := s.validateUnavailableFallbackGroup(ctx, 0, platform, *unavailableFallbackGroupID); err != nil {
+			return nil, err
+		}
+	}
 
 	// MCPXMLInject：默认为 true，仅当显式传入 false 时关闭
 	mcpXMLInject := true
@@ -469,7 +492,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		Platform:                        platform,
 		RateMultiplier:                  input.RateMultiplier,
 		IsExclusive:                     input.IsExclusive,
+		IsDefault:                       input.IsDefault,
 		Status:                          StatusActive,
+		SessionIsolationEnabled:         input.SessionIsolationEnabled,
 		SubscriptionType:                subscriptionType,
 		DailyLimitUSD:                   dailyLimit,
 		WeeklyLimitUSD:                  weeklyLimit,
@@ -501,10 +526,12 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ClaudeCodeOnly:                  input.ClaudeCodeOnly,
 		FallbackGroupID:                 input.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: fallbackOnInvalidRequest,
+		UnavailableFallbackGroupID:      unavailableFallbackGroupID,
 		ModelRouting:                    input.ModelRouting,
 		MCPXMLInject:                    mcpXMLInject,
 		SupportedModelScopes:            input.SupportedModelScopes,
-		AllowMessagesDispatch:           input.AllowMessagesDispatch,
+		AllowedClientProtocols:          allowedClientProtocols,
+		AllowMessagesDispatch:           domain.HasGroupClientProtocol(allowedClientProtocols, GroupClientProtocolAnthropicMessages),
 		AllowLive:                       input.AllowLive,
 		RequireOAuthOnly:                input.RequireOAuthOnly,
 		RequirePrivacySet:               input.RequirePrivacySet,
@@ -520,9 +547,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		group.AllowLive = false
 	}
 	sanitizeGroupReasoningEffortPolicy(group)
-	if err := s.groupRepo.Create(ctx, group); err != nil {
-		return nil, err
-	}
+	normalizeGroupDefaultState(group)
 
 	// require_oauth_only: 过滤掉 apikey 类型账号
 	if group.RequireOAuthOnly && groupSupportsOAuthOnlyFilter(group.Platform) && len(accountIDsToCopy) > 0 {
@@ -543,6 +568,18 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 			}
 		}
 		accountIDsToCopy = filtered
+	}
+
+	if err := s.runGroupMutationTx(ctx, func(opCtx context.Context) error {
+		if err := s.clearOtherPlatformDefaultGroups(opCtx, group.Platform, 0, group.IsDefault); err != nil {
+			return err
+		}
+		if err := s.groupRepo.Create(opCtx, group); err != nil {
+			return translateGroupDefaultConflict(err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	// 如果有需要复制的账号，绑定到新分组
@@ -641,6 +678,96 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 	return nil
 }
 
+// validateUnavailableFallbackGroup validates the request-time fallback chain.
+// Every hop must preserve the platform and point to an active standard group.
+func (s *adminServiceImpl) validateUnavailableFallbackGroup(ctx context.Context, currentGroupID int64, platform string, fallbackGroupID int64) error {
+	visited := make(map[int64]struct{})
+	nextID := fallbackGroupID
+	for nextID > 0 {
+		if nextID == currentGroupID {
+			return errors.New("unavailable fallback group cycle detected")
+		}
+		if _, ok := visited[nextID]; ok {
+			return errors.New("unavailable fallback group cycle detected")
+		}
+		visited[nextID] = struct{}{}
+
+		fallback, err := s.groupRepo.GetByIDLite(ctx, nextID)
+		if err != nil {
+			return fmt.Errorf("unavailable fallback group not found: %w", err)
+		}
+		if fallback.Platform != platform {
+			return errors.New("unavailable fallback group must use the same platform")
+		}
+		if !fallback.IsActive() {
+			return errors.New("unavailable fallback group must be active")
+		}
+		if fallback.SubscriptionType == SubscriptionTypeSubscription {
+			return errors.New("unavailable fallback group cannot be a retired subscription group")
+		}
+		if fallback.UnavailableFallbackGroupID == nil {
+			return nil
+		}
+		nextID = *fallback.UnavailableFallbackGroupID
+	}
+	return nil
+}
+
+func normalizeGroupDefaultState(group *Group) {
+	if group != nil && group.Status != StatusActive {
+		group.IsDefault = false
+	}
+}
+
+func translateGroupDefaultConflict(err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "groups_platform_default_active_unique") {
+		return infraerrors.Conflict("GROUP_DEFAULT_CONFLICT", "default group already exists for this platform").WithCause(err)
+	}
+	return err
+}
+
+func (s *adminServiceImpl) clearOtherPlatformDefaultGroups(ctx context.Context, platform string, excludeID int64, enabled bool) error {
+	if !enabled {
+		return nil
+	}
+	groups, err := s.groupRepo.ListActiveByPlatform(ctx, platform)
+	if err != nil {
+		return fmt.Errorf("list active groups by platform: %w", err)
+	}
+	for i := range groups {
+		if groups[i].ID == excludeID || !groups[i].IsDefault {
+			continue
+		}
+		groups[i].IsDefault = false
+		if err := s.groupRepo.Update(ctx, &groups[i]); err != nil {
+			return translateGroupDefaultConflict(err)
+		}
+	}
+	return nil
+}
+
+func (s *adminServiceImpl) runGroupMutationTx(ctx context.Context, fn func(context.Context) error) error {
+	if dbent.TxFromContext(ctx) != nil || s.entClient == nil {
+		return fn(ctx)
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin group mutation transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txCtx := dbent.NewTxContext(ctx, tx)
+	if err := fn(txCtx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit group mutation transaction: %w", err)
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *UpdateGroupInput) (*Group, error) {
 	if input.SubscriptionType == SubscriptionTypeSubscription {
 		return nil, infraerrors.BadRequest("SUBSCRIPTION_RETIRED", "subscription groups have been replaced by balance packages")
@@ -649,6 +776,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
+	previousPlatform := group.Platform
+	previousAllowedClientProtocols := group.EffectiveAllowedClientProtocols()
 
 	if input.Name != "" {
 		group.Name = input.Name
@@ -659,6 +788,24 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if input.Platform != "" {
 		group.Platform = input.Platform
 	}
+	if input.AllowedClientProtocols != nil {
+		group.AllowedClientProtocols, err = normalizeExplicitGroupClientProtocols(group.Platform, *input.AllowedClientProtocols)
+		if err != nil {
+			return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_ALLOWED_CLIENT_PROTOCOLS", "%v", err)
+		}
+	} else {
+		group.AllowedClientProtocols = previousAllowedClientProtocols
+		if input.Platform != "" && group.Platform != previousPlatform {
+			group.AllowedClientProtocols = filterGroupClientProtocolsForPlatform(group.Platform, group.AllowedClientProtocols)
+		}
+		if group.Platform == PlatformOpenAI && input.AllowMessagesDispatch != nil {
+			group.AllowedClientProtocols = setGroupClientProtocol(group.AllowedClientProtocols, GroupClientProtocolAnthropicMessages, *input.AllowMessagesDispatch)
+		}
+		group.AllowedClientProtocols, err = normalizeExplicitGroupClientProtocols(group.Platform, group.AllowedClientProtocols)
+		if err != nil {
+			return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_ALLOWED_CLIENT_PROTOCOLS", "%v", err)
+		}
+	}
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {
 			return nil, errors.New("rate_multiplier must be > 0")
@@ -667,6 +814,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.IsExclusive != nil {
 		group.IsExclusive = *input.IsExclusive
+	}
+	if input.IsDefault != nil {
+		group.IsDefault = *input.IsDefault
+	}
+	if input.SessionIsolationEnabled != nil {
+		group.SessionIsolationEnabled = *input.SessionIsolationEnabled
 	}
 	if input.Status != "" {
 		group.Status = input.Status
@@ -825,6 +978,20 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 	group.FallbackGroupIDOnInvalidRequest = fallbackOnInvalidRequest
+	unavailableFallbackGroupID := group.UnavailableFallbackGroupID
+	if input.UnavailableFallbackGroupID != nil {
+		if *input.UnavailableFallbackGroupID > 0 {
+			unavailableFallbackGroupID = input.UnavailableFallbackGroupID
+		} else {
+			unavailableFallbackGroupID = nil
+		}
+	}
+	if unavailableFallbackGroupID != nil {
+		if err := s.validateUnavailableFallbackGroup(ctx, id, group.Platform, *unavailableFallbackGroupID); err != nil {
+			return nil, err
+		}
+	}
+	group.UnavailableFallbackGroupID = unavailableFallbackGroupID
 
 	// 模型路由配置
 	if input.ModelRouting != nil {
@@ -842,10 +1009,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.SupportedModelScopes = *input.SupportedModelScopes
 	}
 
-	// OpenAI Messages 调度配置
-	if input.AllowMessagesDispatch != nil {
-		group.AllowMessagesDispatch = *input.AllowMessagesDispatch
-	}
+	// OpenAI Messages 调度兼容字段由协议集合派生。
+	group.AllowMessagesDispatch = domain.HasGroupClientProtocol(group.AllowedClientProtocols, GroupClientProtocolAnthropicMessages)
 	if input.AllowLive != nil {
 		group.AllowLive = *input.AllowLive
 	}
@@ -886,8 +1051,17 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.AllowLive = false
 	}
 	sanitizeGroupReasoningEffortPolicy(group)
+	normalizeGroupDefaultState(group)
 
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if err := s.runGroupMutationTx(ctx, func(opCtx context.Context) error {
+		if err := s.clearOtherPlatformDefaultGroups(opCtx, group.Platform, group.ID, group.IsDefault); err != nil {
+			return err
+		}
+		if err := s.groupRepo.Update(opCtx, group); err != nil {
+			return translateGroupDefaultConflict(err)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 

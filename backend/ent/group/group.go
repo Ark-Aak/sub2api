@@ -40,6 +40,14 @@ const (
 	FieldIsExclusive = "is_exclusive"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
+	// FieldIsDefault holds the string denoting the is_default field in the database.
+	FieldIsDefault = "is_default"
+	// FieldSessionIsolationEnabled holds the string denoting the session_isolation_enabled field in the database.
+	FieldSessionIsolationEnabled = "session_isolation_enabled"
+	// FieldUnavailableFallbackGroupID holds the string denoting the unavailable_fallback_group_id field in the database.
+	FieldUnavailableFallbackGroupID = "unavailable_fallback_group_id"
+	// FieldAllowedClientProtocols holds the string denoting the allowed_client_protocols field in the database.
+	FieldAllowedClientProtocols = "allowed_client_protocols"
 	// FieldDuplicateOperationID holds the string denoting the duplicate_operation_id field in the database.
 	FieldDuplicateOperationID = "duplicate_operation_id"
 	// FieldPlatform holds the string denoting the platform field in the database.
@@ -217,6 +225,10 @@ var Columns = []string{
 	FieldPeakRateMultiplier,
 	FieldIsExclusive,
 	FieldStatus,
+	FieldIsDefault,
+	FieldSessionIsolationEnabled,
+	FieldUnavailableFallbackGroupID,
+	FieldAllowedClientProtocols,
 	FieldDuplicateOperationID,
 	FieldPlatform,
 	FieldSubscriptionType,
@@ -319,6 +331,12 @@ var (
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	StatusValidator func(string) error
+	// DefaultIsDefault holds the default value on creation for the "is_default" field.
+	DefaultIsDefault bool
+	// DefaultSessionIsolationEnabled holds the default value on creation for the "session_isolation_enabled" field.
+	DefaultSessionIsolationEnabled bool
+	// DefaultAllowedClientProtocols holds the default value on creation for the "allowed_client_protocols" field.
+	DefaultAllowedClientProtocols []domain.GroupClientProtocol
 	// DuplicateOperationIDValidator is a validator for the "duplicate_operation_id" field. It is called by the builders before save.
 	DuplicateOperationIDValidator func(string) error
 	// DefaultPlatform holds the default value on creation for the "platform" field.
@@ -459,6 +477,21 @@ func ByIsExclusive(opts ...sql.OrderTermOption) OrderOption {
 // ByStatus orders the results by the status field.
 func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatus, opts...).ToFunc()
+}
+
+// ByIsDefault orders the results by the is_default field.
+func ByIsDefault(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIsDefault, opts...).ToFunc()
+}
+
+// BySessionIsolationEnabled orders the results by the session_isolation_enabled field.
+func BySessionIsolationEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSessionIsolationEnabled, opts...).ToFunc()
+}
+
+// ByUnavailableFallbackGroupID orders the results by the unavailable_fallback_group_id field.
+func ByUnavailableFallbackGroupID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUnavailableFallbackGroupID, opts...).ToFunc()
 }
 
 // ByDuplicateOperationID orders the results by the duplicate_operation_id field.

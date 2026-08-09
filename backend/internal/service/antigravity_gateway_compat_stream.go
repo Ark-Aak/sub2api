@@ -20,6 +20,7 @@ type antigravityCompatStreamAdapter interface {
 	Emit(*apicompat.AnthropicStreamEvent, *antigravityClientWriter)
 	Finalize(*antigravityClientWriter)
 	WriteError(*antigravityClientWriter, string)
+	ResponseID() string
 }
 
 type antigravityChatStreamAdapter struct {
@@ -61,6 +62,10 @@ func (a *antigravityChatStreamAdapter) WriteError(writer *antigravityClientWrite
 	writer.Fprintf("data: {\"error\":{\"message\":%q,\"type\":\"upstream_error\"}}\n\n", reason)
 }
 
+func (a *antigravityChatStreamAdapter) ResponseID() string {
+	return a.anthropicState.ResponseID
+}
+
 func (a *antigravityChatStreamAdapter) emitResponseEvent(event *apicompat.ResponsesStreamEvent, writer *antigravityClientWriter) {
 	for _, chunk := range apicompat.ResponsesEventToChatChunks(event, a.chatState) {
 		if data, err := apicompat.ChatChunkToSSE(chunk); err == nil {
@@ -93,6 +98,10 @@ func (a *antigravityResponsesStreamAdapter) Finalize(writer *antigravityClientWr
 
 func (a *antigravityResponsesStreamAdapter) WriteError(writer *antigravityClientWriter, reason string) {
 	writer.Fprintf("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"upstream_error\",\"message\":%q}}\n\n", reason)
+}
+
+func (a *antigravityResponsesStreamAdapter) ResponseID() string {
+	return a.anthropicState.ResponseID
 }
 
 func (a *antigravityResponsesStreamAdapter) emitResponseEvent(event apicompat.ResponsesStreamEvent, writer *antigravityClientWriter) {
@@ -163,6 +172,7 @@ func (s *antigravityCompatStreamSession) result(clientDisconnect bool) *antigrav
 		usage:            s.usage,
 		firstTokenMs:     s.firstTokenMs,
 		clientDisconnect: clientDisconnect,
+		responseID:       s.adapter.ResponseID(),
 	}
 }
 

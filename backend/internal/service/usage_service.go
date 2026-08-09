@@ -16,6 +16,15 @@ var (
 	ErrUsageLogNotFound = infraerrors.NotFound("USAGE_LOG_NOT_FOUND", "usage log not found")
 )
 
+const (
+	DefaultUsageRankingLimit = 20
+	MaxUsageRankingLimit     = 100
+)
+
+type usageRankingRepository interface {
+	GetUsageRanking(ctx context.Context, startTime, endTime time.Time, limit int) (*usagestats.UsageRankingResponse, error)
+}
+
 // CreateUsageLogRequest 创建使用日志请求
 type CreateUsageLogRequest struct {
 	UserID                int64   `json:"user_id"`
@@ -203,6 +212,18 @@ func (s *UsageService) GetStatsByUser(ctx context.Context, userID int64, startTi
 		TotalActualCost:          stats.TotalActualCost,
 		AverageDurationMs:        stats.AverageDurationMs,
 	}, nil
+}
+
+func (s *UsageService) GetUsageRanking(ctx context.Context, startTime, endTime time.Time, limit int) (*usagestats.UsageRankingResponse, error) {
+	repo, ok := s.usageRepo.(usageRankingRepository)
+	if !ok {
+		return nil, errors.New("usage ranking is not supported by the repository")
+	}
+	ranking, err := repo.GetUsageRanking(ctx, startTime, endTime, limit)
+	if err != nil {
+		return nil, fmt.Errorf("get usage ranking: %w", err)
+	}
+	return ranking, nil
 }
 
 // GetStatsByAPIKey 获取API Key的使用统计

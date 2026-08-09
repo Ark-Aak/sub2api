@@ -154,6 +154,11 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 	}
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
+	if sessionHash != "" {
+		if err := h.ensureOpenAISessionIsolation(c.Request.Context(), apiKey, subject.UserID, service.SessionIsolationSourceOpenAI, sessionHash); h.handleOpenAISessionIsolationError(c, err, streamStarted) {
+			return
+		}
+	}
 	requestCtx := service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context()))
 
 	maxAccountSwitches := h.maxAccountSwitches

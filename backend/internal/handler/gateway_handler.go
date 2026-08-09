@@ -279,6 +279,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	if platform == service.PlatformGemini && sessionHash != "" {
 		sessionKey = "gemini:" + sessionHash
 	}
+	if isolationSessionHash := metadataSessionIsolationHash(parsedReq.MetadataUserID); isolationSessionHash != "" {
+		if err := h.ensureGatewaySessionIsolation(c.Request.Context(), apiKey, subject.UserID, service.SessionIsolationSourceGateway, isolationSessionHash); h.handleSessionIsolationError(c, err, streamStarted) {
+			return
+		}
+	}
 
 	// 查询粘性会话绑定的账号 ID
 	var sessionBoundAccountID int64
@@ -1088,14 +1093,16 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID)
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.CustomModelsListEnabled() {
 			availableModels = filterModelsByCustomList(availableModels, defaultModelIDsForPlatform(service.PlatformComposite), apiKey.Group.ModelsListConfig.Models)
+			availableModels = appendAPIKeyModelAliases(availableModels, apiKey)
 			writeCustomModelsList(c, service.PlatformComposite, availableModels)
 			return
 		}
 		if len(availableModels) > 0 {
+			availableModels = appendAPIKeyModelAliases(availableModels, apiKey)
 			writeModelsList(c, service.PlatformComposite, availableModels)
 			return
 		}
-		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		writeModelsList(c, service.PlatformComposite, appendAPIKeyModelAliases(defaultModelIDsForPlatform(service.PlatformComposite), apiKey))
 		return
 	}
 
@@ -1104,44 +1111,44 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.CustomModelsListEnabled() {
 		fallbackModels := defaultModelIDsForPlatform(platform)
 		availableModels = filterModelsByCustomList(customModelsListSource(platform, availableModels, fallbackModels), fallbackModels, apiKey.Group.ModelsListConfig.Models)
+		availableModels = appendAPIKeyModelAliases(availableModels, apiKey)
 		writeCustomModelsList(c, platform, availableModels)
 		return
 	}
 
 	if len(availableModels) > 0 {
+		availableModels = appendAPIKeyModelAliases(availableModels, apiKey)
 		writeModelsList(c, platform, availableModels)
 		return
 	}
 
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
-		c.JSON(http.StatusOK, gin.H{
-			"object": "list",
-			"data":   openai.DefaultModels,
-		})
+		writeOpenAIModelsList(c, appendAPIKeyModelAliases(openai.DefaultModelIDs(), apiKey))
 		return
 	}
 
 	if platform == service.PlatformGemini {
-		c.JSON(http.StatusOK, gin.H{
-			"object": "list",
-			"data":   geminicli.DefaultModels,
-		})
+		writeModelsList(c, platform, appendAPIKeyModelAliases(defaultModelIDsForPlatform(platform), apiKey))
 		return
 	}
 	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, xai.DefaultModelIDs())
+		writeGrokModelsList(c, appendAPIKeyModelAliases(xai.DefaultModelIDs(), apiKey))
 		return
 	}
 	if platform == service.PlatformNovelAI {
-		writeModelsList(c, platform, service.NovelAIModelIDs())
+		writeModelsList(c, platform, appendAPIKeyModelAliases(service.NovelAIModelIDs(), apiKey))
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"object": "list",
-		"data":   claude.DefaultModels,
-	})
+	writeModelsList(c, platform, appendAPIKeyModelAliases(claude.DefaultModelIDs(), apiKey))
+}
+
+func appendAPIKeyModelAliases(modelIDs []string, apiKey *service.APIKey) []string {
+	if apiKey == nil {
+		return modelIDs
+	}
+	return service.AppendAPIKeyModelAliases(modelIDs, apiKey.ModelMapping)
 }
 
 func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64) []string {
@@ -1178,8 +1185,27 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		writeGrokModelsList(c, modelIDs)
 		return
 	}
+	defaultModels := make(map[string]claude.Model)
+	if platform == service.PlatformAnthropic {
+		for _, model := range claude.DefaultModels {
+			defaultModels[model.ID] = model
+		}
+	} else if platform == service.PlatformGemini {
+		for _, model := range geminicli.DefaultModels {
+			defaultModels[model.ID] = claude.Model{
+				ID:          model.ID,
+				Type:        model.Type,
+				DisplayName: model.DisplayName,
+				CreatedAt:   model.CreatedAt,
+			}
+		}
+	}
 	models := make([]claude.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
+		if model, ok := defaultModels[modelID]; ok {
+			models = append(models, model)
+			continue
+		}
 		models = append(models, claude.Model{
 			ID:          modelID,
 			Type:        "model",

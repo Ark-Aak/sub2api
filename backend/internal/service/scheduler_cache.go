@@ -50,6 +50,21 @@ type SchedulerBucket struct {
 	Mode     string
 }
 
+// SchedulerAvailabilityObservation is written only after a scheduler snapshot
+// is successfully published. A zero count therefore means "observed empty",
+// while a missing or stale observation remains unknown.
+type SchedulerAvailabilityObservation struct {
+	AvailableCount int
+	ObservedAt     time.Time
+}
+
+// SchedulerAvailabilityObserver is an optional, narrow cache capability used
+// by API-key group fallback. It intentionally does not widen SchedulerCache so
+// existing scheduler test doubles keep their focused contract.
+type SchedulerAvailabilityObserver interface {
+	GetAvailabilityObservation(ctx context.Context, bucket SchedulerBucket) (SchedulerAvailabilityObservation, bool, error)
+}
+
 func (b SchedulerBucket) String() string {
 	return fmt.Sprintf("%d:%s:%s", b.GroupID, b.Platform, b.Mode)
 }

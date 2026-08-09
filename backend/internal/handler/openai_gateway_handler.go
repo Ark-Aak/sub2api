@@ -416,9 +416,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
+	explicitSessionHash := h.gatewayService.GenerateExplicitSessionHash(c, sessionHashBody)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
+	}
+	if explicitSessionHash != "" {
+		if err := h.ensureOpenAISessionIsolation(c.Request.Context(), apiKey, subject.UserID, service.SessionIsolationSourceOpenAI, explicitSessionHash); h.handleOpenAISessionIsolationError(c, err, streamStarted) {
+			return
+		}
 	}
 	requireCompact := isOpenAIRemoteCompactPath(c)
 
@@ -676,6 +682,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if result != nil {
+			if bindErr := h.gatewayService.BindResponseSessionOwner(c.Request.Context(), c, result.ResponseID); bindErr != nil {
+				reqLog.Warn("openai.bind_response_session_owner_failed",
+					zap.String("response_id", result.ResponseID),
+					zap.Error(bindErr),
+				)
+			}
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
 				h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), account.ID, result.ResponseHeaders)
@@ -1002,6 +1014,19 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	sessionHash, promptCacheKey = resolveOpenAIMessagesMetadataSession(sessionHash, promptCacheKey, reqModel, body)
 	if h.rejectIfCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatAnthropic) {
 		return
+	}
+	isolationSource := service.SessionIsolationSourceOpenAI
+	explicitSessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
+	if explicitSessionHash == "" {
+		if isolationSessionHash := metadataSessionIsolationHash(gjson.GetBytes(body, "metadata.user_id").String()); isolationSessionHash != "" {
+			explicitSessionHash = isolationSessionHash
+			isolationSource = service.SessionIsolationSourceGateway
+		}
+	}
+	if explicitSessionHash != "" {
+		if err := h.ensureOpenAISessionIsolation(c.Request.Context(), apiKey, subject.UserID, isolationSource, explicitSessionHash); h.handleAnthropicSessionIsolationError(c, err, streamStarted) {
+			return
+		}
 	}
 
 	maxAccountSwitches := h.maxAccountSwitches
@@ -1810,6 +1835,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		firstMessage,
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
+	explicitSessionHash := h.gatewayService.GenerateExplicitSessionHash(c, firstMessage)
+	if explicitSessionHash != "" {
+		if err := h.ensureOpenAISessionIsolation(ctx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAI, explicitSessionHash); err != nil {
+			writeSessionIsolationWSError(ctx, wsConn, err)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, openAIWSSessionIsolationCloseReason(err))
+			return
+		}
+	}
+	if previousResponseID != "" {
+		previousResponseHash := service.DeriveSessionHashFromSeed(previousResponseID)
+		if err := h.ensureOpenAISessionIsolation(ctx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAIPreviousResponse, previousResponseHash); err != nil {
+			writeSessionIsolationWSError(ctx, wsConn, err)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, openAIWSSessionIsolationCloseReason(err))
+			return
+		}
+	}
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
@@ -2013,6 +2054,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// turn-tagged slot preserves the exact mapping used for the in-flight request.
 		var turnChannelMapping atomic.Pointer[openAIWSTurnChannelMappingSnapshot]
 		turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: 1, mapping: channelMappingWS})
+		var currentFastModePolicy atomic.Value
+		currentFastModePolicy.Store(apiKey.FastModePolicy)
 		// turn 级定价：BeforeTurn 重新冻结 pricingAt 并按最新门复核当前账号，
 		// AfterTurn 的计费读取所属 turn 的时刻。零值起步的语义见
 		// openAIWSTurnPricing 的注释——绝不能用建连时刻初始化。
@@ -2022,6 +2065,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			InitialRequestModel:     reqModel,
 			MaxReasoningEffort:      maxReasoningEffort,
 			ReasoningEffortMappings: reasoningEffortMappings,
+			ResolveFastModePolicy: func(_ int) string {
+				fallback, _ := currentFastModePolicy.Load().(string)
+				if h.apiKeyService == nil || strings.TrimSpace(apiKey.Key) == "" {
+					return fallback
+				}
+				refreshed, refreshErr := h.apiKeyService.GetByKey(ctx, apiKey.Key)
+				if refreshErr != nil || refreshed == nil {
+					return fallback
+				}
+				policy, ok := service.NormalizeAPIKeyFastModePolicy(refreshed.FastModePolicy)
+				if !ok {
+					return fallback
+				}
+				currentFastModePolicy.Store(policy)
+				return policy
+			},
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				if turn == 1 {
 					return nil
@@ -2035,6 +2094,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if model == "" {
 					model = reqModel
+				}
+				if payloadPreviousResponseID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()); payloadPreviousResponseID != "" {
+					previousResponseHash := service.DeriveSessionHashFromSeed(payloadPreviousResponseID)
+					if err := h.ensureOpenAISessionIsolation(ctx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAIPreviousResponse, previousResponseHash); err != nil {
+						writeSessionIsolationWSError(ctx, wsConn, err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSSessionIsolationCloseReason(err), err)
+					}
+				}
+				if explicitHash := h.gatewayService.GenerateExplicitSessionHash(c, payload); explicitHash != "" {
+					if err := h.ensureOpenAISessionIsolation(ctx, apiKey, subject.UserID, service.SessionIsolationSourceOpenAI, explicitHash); err != nil {
+						writeSessionIsolationWSError(ctx, wsConn, err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSSessionIsolationCloseReason(err), err)
+					}
 				}
 				if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
 					writeSecurityAuditWSError(ctx, wsConn, decision)

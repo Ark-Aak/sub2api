@@ -14,7 +14,15 @@ import (
 )
 
 const stickySessionPrefix = "sticky_session:"
+const stickySessionOwnerPrefix = "sticky_session_owner:"
 const liveCallPrefix = "live:call:"
+
+var refreshSessionOwnerTTLScript = redis.NewScript(`
+	if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+		return 0
+	end
+	return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+`)
 
 type gatewayCache struct {
 	rdb *redis.Client
@@ -28,6 +36,10 @@ func NewGatewayCache(rdb *redis.Client) service.GatewayCache {
 // 格式: sticky_session:{groupID}:{sessionHash}
 func buildSessionKey(groupID int64, sessionHash string) string {
 	return fmt.Sprintf("%s%d:%s", stickySessionPrefix, groupID, sessionHash)
+}
+
+func buildSessionOwnerKey(userID int64, source, sessionHash string) string {
+	return fmt.Sprintf("%s%d:%s:%s", stickySessionOwnerPrefix, userID, source, sessionHash)
 }
 
 func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
@@ -64,9 +76,33 @@ func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64
 	return c.rdb.Del(ctx, key).Err()
 }
 
+func (c *gatewayCache) SetSessionOwnerGroupID(ctx context.Context, userID int64, source, sessionHash string, groupID int64, ttl time.Duration) (bool, error) {
+	return c.rdb.SetNX(ctx, buildSessionOwnerKey(userID, source, sessionHash), groupID, ttl).Result()
+}
+
+func (c *gatewayCache) GetSessionOwnerGroupID(ctx context.Context, userID int64, source, sessionHash string) (int64, error) {
+	ownerID, err := c.rdb.Get(ctx, buildSessionOwnerKey(userID, source, sessionHash)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, service.ErrSessionOwnerNotFound
+	}
+	return ownerID, err
+}
+
+func (c *gatewayCache) RefreshSessionOwnerTTL(ctx context.Context, userID int64, source, sessionHash string, groupID int64, ttl time.Duration) (bool, error) {
+	result, err := refreshSessionOwnerTTLScript.Run(
+		ctx,
+		c.rdb,
+		[]string{buildSessionOwnerKey(userID, source, sessionHash)},
+		strconv.FormatInt(groupID, 10),
+		ttl.Milliseconds(),
+	).Int64()
+	return result == 1, err
+}
+
 // Compile-time assertion: gatewayCache must implement CyberSessionBlockStore.
 var _ service.CyberSessionBlockStore = (*gatewayCache)(nil)
 var _ service.LiveCallStore = (*gatewayCache)(nil)
+var _ service.SessionOwnerStore = (*gatewayCache)(nil)
 
 const cyberSessionBlockPrefix = "cyber_session_block:"
 

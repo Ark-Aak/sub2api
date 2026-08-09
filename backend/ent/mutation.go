@@ -108,51 +108,54 @@ const (
 // APIKeyMutation represents an operation that mutates the APIKey nodes in the graph.
 type APIKeyMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *int64
-	created_at         *time.Time
-	updated_at         *time.Time
-	deleted_at         *time.Time
-	key                *string
-	name               *string
-	status             *string
-	last_used_at       *time.Time
-	ip_whitelist       *[]string
-	appendip_whitelist []string
-	ip_blacklist       *[]string
-	appendip_blacklist []string
-	quota              *float64
-	addquota           *float64
-	quota_used         *float64
-	addquota_used      *float64
-	expires_at         *time.Time
-	rate_limit_5h      *float64
-	addrate_limit_5h   *float64
-	rate_limit_1d      *float64
-	addrate_limit_1d   *float64
-	rate_limit_7d      *float64
-	addrate_limit_7d   *float64
-	usage_5h           *float64
-	addusage_5h        *float64
-	usage_1d           *float64
-	addusage_1d        *float64
-	usage_7d           *float64
-	addusage_7d        *float64
-	window_5h_start    *time.Time
-	window_1d_start    *time.Time
-	window_7d_start    *time.Time
-	clearedFields      map[string]struct{}
-	user               *int64
-	cleareduser        bool
-	group              *int64
-	clearedgroup       bool
-	usage_logs         map[int64]struct{}
-	removedusage_logs  map[int64]struct{}
-	clearedusage_logs  bool
-	done               bool
-	oldValue           func(context.Context) (*APIKey, error)
-	predicates         []predicate.APIKey
+	op                                         Op
+	typ                                        string
+	id                                         *int64
+	created_at                                 *time.Time
+	updated_at                                 *time.Time
+	deleted_at                                 *time.Time
+	key                                        *string
+	name                                       *string
+	status                                     *string
+	fast_mode_policy                           *string
+	model_mapping                              *map[string]string
+	fallback_to_default_group_when_unavailable *bool
+	last_used_at                               *time.Time
+	ip_whitelist                               *[]string
+	appendip_whitelist                         []string
+	ip_blacklist                               *[]string
+	appendip_blacklist                         []string
+	quota                                      *float64
+	addquota                                   *float64
+	quota_used                                 *float64
+	addquota_used                              *float64
+	expires_at                                 *time.Time
+	rate_limit_5h                              *float64
+	addrate_limit_5h                           *float64
+	rate_limit_1d                              *float64
+	addrate_limit_1d                           *float64
+	rate_limit_7d                              *float64
+	addrate_limit_7d                           *float64
+	usage_5h                                   *float64
+	addusage_5h                                *float64
+	usage_1d                                   *float64
+	addusage_1d                                *float64
+	usage_7d                                   *float64
+	addusage_7d                                *float64
+	window_5h_start                            *time.Time
+	window_1d_start                            *time.Time
+	window_7d_start                            *time.Time
+	clearedFields                              map[string]struct{}
+	user                                       *int64
+	cleareduser                                bool
+	group                                      *int64
+	clearedgroup                               bool
+	usage_logs                                 map[int64]struct{}
+	removedusage_logs                          map[int64]struct{}
+	clearedusage_logs                          bool
+	done                                       bool
+	oldValue                                   func(context.Context) (*APIKey, error)
+	predicates                                 []predicate.APIKey
 }
 
 var _ ent.Mutation = (*APIKeyMutation)(nil)
@@ -565,6 +568,114 @@ func (m *APIKeyMutation) OldStatus(ctx context.Context) (v string, err error) {
 // ResetStatus resets all changes to the "status" field.
 func (m *APIKeyMutation) ResetStatus() {
 	m.status = nil
+}
+
+// SetFastModePolicy sets the "fast_mode_policy" field.
+func (m *APIKeyMutation) SetFastModePolicy(s string) {
+	m.fast_mode_policy = &s
+}
+
+// FastModePolicy returns the value of the "fast_mode_policy" field in the mutation.
+func (m *APIKeyMutation) FastModePolicy() (r string, exists bool) {
+	v := m.fast_mode_policy
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFastModePolicy returns the old "fast_mode_policy" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldFastModePolicy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFastModePolicy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFastModePolicy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFastModePolicy: %w", err)
+	}
+	return oldValue.FastModePolicy, nil
+}
+
+// ResetFastModePolicy resets all changes to the "fast_mode_policy" field.
+func (m *APIKeyMutation) ResetFastModePolicy() {
+	m.fast_mode_policy = nil
+}
+
+// SetModelMapping sets the "model_mapping" field.
+func (m *APIKeyMutation) SetModelMapping(value map[string]string) {
+	m.model_mapping = &value
+}
+
+// ModelMapping returns the value of the "model_mapping" field in the mutation.
+func (m *APIKeyMutation) ModelMapping() (r map[string]string, exists bool) {
+	v := m.model_mapping
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelMapping returns the old "model_mapping" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldModelMapping(ctx context.Context) (v map[string]string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelMapping is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelMapping requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelMapping: %w", err)
+	}
+	return oldValue.ModelMapping, nil
+}
+
+// ResetModelMapping resets all changes to the "model_mapping" field.
+func (m *APIKeyMutation) ResetModelMapping() {
+	m.model_mapping = nil
+}
+
+// SetFallbackToDefaultGroupWhenUnavailable sets the "fallback_to_default_group_when_unavailable" field.
+func (m *APIKeyMutation) SetFallbackToDefaultGroupWhenUnavailable(b bool) {
+	m.fallback_to_default_group_when_unavailable = &b
+}
+
+// FallbackToDefaultGroupWhenUnavailable returns the value of the "fallback_to_default_group_when_unavailable" field in the mutation.
+func (m *APIKeyMutation) FallbackToDefaultGroupWhenUnavailable() (r bool, exists bool) {
+	v := m.fallback_to_default_group_when_unavailable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFallbackToDefaultGroupWhenUnavailable returns the old "fallback_to_default_group_when_unavailable" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldFallbackToDefaultGroupWhenUnavailable(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFallbackToDefaultGroupWhenUnavailable is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFallbackToDefaultGroupWhenUnavailable requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFallbackToDefaultGroupWhenUnavailable: %w", err)
+	}
+	return oldValue.FallbackToDefaultGroupWhenUnavailable, nil
+}
+
+// ResetFallbackToDefaultGroupWhenUnavailable resets all changes to the "fallback_to_default_group_when_unavailable" field.
+func (m *APIKeyMutation) ResetFallbackToDefaultGroupWhenUnavailable() {
+	m.fallback_to_default_group_when_unavailable = nil
 }
 
 // SetLastUsedAt sets the "last_used_at" field.
@@ -1532,7 +1643,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 26)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1556,6 +1667,15 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, apikey.FieldStatus)
+	}
+	if m.fast_mode_policy != nil {
+		fields = append(fields, apikey.FieldFastModePolicy)
+	}
+	if m.model_mapping != nil {
+		fields = append(fields, apikey.FieldModelMapping)
+	}
+	if m.fallback_to_default_group_when_unavailable != nil {
+		fields = append(fields, apikey.FieldFallbackToDefaultGroupWhenUnavailable)
 	}
 	if m.last_used_at != nil {
 		fields = append(fields, apikey.FieldLastUsedAt)
@@ -1626,6 +1746,12 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.GroupID()
 	case apikey.FieldStatus:
 		return m.Status()
+	case apikey.FieldFastModePolicy:
+		return m.FastModePolicy()
+	case apikey.FieldModelMapping:
+		return m.ModelMapping()
+	case apikey.FieldFallbackToDefaultGroupWhenUnavailable:
+		return m.FallbackToDefaultGroupWhenUnavailable()
 	case apikey.FieldLastUsedAt:
 		return m.LastUsedAt()
 	case apikey.FieldIPWhitelist:
@@ -1681,6 +1807,12 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldGroupID(ctx)
 	case apikey.FieldStatus:
 		return m.OldStatus(ctx)
+	case apikey.FieldFastModePolicy:
+		return m.OldFastModePolicy(ctx)
+	case apikey.FieldModelMapping:
+		return m.OldModelMapping(ctx)
+	case apikey.FieldFallbackToDefaultGroupWhenUnavailable:
+		return m.OldFallbackToDefaultGroupWhenUnavailable(ctx)
 	case apikey.FieldLastUsedAt:
 		return m.OldLastUsedAt(ctx)
 	case apikey.FieldIPWhitelist:
@@ -1775,6 +1907,27 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStatus(v)
+		return nil
+	case apikey.FieldFastModePolicy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFastModePolicy(v)
+		return nil
+	case apikey.FieldModelMapping:
+		v, ok := value.(map[string]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelMapping(v)
+		return nil
+	case apikey.FieldFallbackToDefaultGroupWhenUnavailable:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFallbackToDefaultGroupWhenUnavailable(v)
 		return nil
 	case apikey.FieldLastUsedAt:
 		v, ok := value.(time.Time)
@@ -2109,6 +2262,15 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case apikey.FieldFastModePolicy:
+		m.ResetFastModePolicy()
+		return nil
+	case apikey.FieldModelMapping:
+		m.ResetModelMapping()
+		return nil
+	case apikey.FieldFallbackToDefaultGroupWhenUnavailable:
+		m.ResetFallbackToDefaultGroupWhenUnavailable()
 		return nil
 	case apikey.FieldLastUsedAt:
 		m.ResetLastUsedAt()
@@ -21861,6 +22023,12 @@ type GroupMutation struct {
 	addpeak_rate_multiplier                 *float64
 	is_exclusive                            *bool
 	status                                  *string
+	is_default                              *bool
+	session_isolation_enabled               *bool
+	unavailable_fallback_group_id           *int64
+	addunavailable_fallback_group_id        *int64
+	allowed_client_protocols                *[]domain.GroupClientProtocol
+	appendallowed_client_protocols          []domain.GroupClientProtocol
 	duplicate_operation_id                  *string
 	platform                                *string
 	subscription_type                       *string
@@ -22549,6 +22717,199 @@ func (m *GroupMutation) OldStatus(ctx context.Context) (v string, err error) {
 // ResetStatus resets all changes to the "status" field.
 func (m *GroupMutation) ResetStatus() {
 	m.status = nil
+}
+
+// SetIsDefault sets the "is_default" field.
+func (m *GroupMutation) SetIsDefault(b bool) {
+	m.is_default = &b
+}
+
+// IsDefault returns the value of the "is_default" field in the mutation.
+func (m *GroupMutation) IsDefault() (r bool, exists bool) {
+	v := m.is_default
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIsDefault returns the old "is_default" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldIsDefault(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIsDefault is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIsDefault requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIsDefault: %w", err)
+	}
+	return oldValue.IsDefault, nil
+}
+
+// ResetIsDefault resets all changes to the "is_default" field.
+func (m *GroupMutation) ResetIsDefault() {
+	m.is_default = nil
+}
+
+// SetSessionIsolationEnabled sets the "session_isolation_enabled" field.
+func (m *GroupMutation) SetSessionIsolationEnabled(b bool) {
+	m.session_isolation_enabled = &b
+}
+
+// SessionIsolationEnabled returns the value of the "session_isolation_enabled" field in the mutation.
+func (m *GroupMutation) SessionIsolationEnabled() (r bool, exists bool) {
+	v := m.session_isolation_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionIsolationEnabled returns the old "session_isolation_enabled" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSessionIsolationEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionIsolationEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionIsolationEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionIsolationEnabled: %w", err)
+	}
+	return oldValue.SessionIsolationEnabled, nil
+}
+
+// ResetSessionIsolationEnabled resets all changes to the "session_isolation_enabled" field.
+func (m *GroupMutation) ResetSessionIsolationEnabled() {
+	m.session_isolation_enabled = nil
+}
+
+// SetUnavailableFallbackGroupID sets the "unavailable_fallback_group_id" field.
+func (m *GroupMutation) SetUnavailableFallbackGroupID(i int64) {
+	m.unavailable_fallback_group_id = &i
+	m.addunavailable_fallback_group_id = nil
+}
+
+// UnavailableFallbackGroupID returns the value of the "unavailable_fallback_group_id" field in the mutation.
+func (m *GroupMutation) UnavailableFallbackGroupID() (r int64, exists bool) {
+	v := m.unavailable_fallback_group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUnavailableFallbackGroupID returns the old "unavailable_fallback_group_id" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldUnavailableFallbackGroupID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUnavailableFallbackGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUnavailableFallbackGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUnavailableFallbackGroupID: %w", err)
+	}
+	return oldValue.UnavailableFallbackGroupID, nil
+}
+
+// AddUnavailableFallbackGroupID adds i to the "unavailable_fallback_group_id" field.
+func (m *GroupMutation) AddUnavailableFallbackGroupID(i int64) {
+	if m.addunavailable_fallback_group_id != nil {
+		*m.addunavailable_fallback_group_id += i
+	} else {
+		m.addunavailable_fallback_group_id = &i
+	}
+}
+
+// AddedUnavailableFallbackGroupID returns the value that was added to the "unavailable_fallback_group_id" field in this mutation.
+func (m *GroupMutation) AddedUnavailableFallbackGroupID() (r int64, exists bool) {
+	v := m.addunavailable_fallback_group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearUnavailableFallbackGroupID clears the value of the "unavailable_fallback_group_id" field.
+func (m *GroupMutation) ClearUnavailableFallbackGroupID() {
+	m.unavailable_fallback_group_id = nil
+	m.addunavailable_fallback_group_id = nil
+	m.clearedFields[group.FieldUnavailableFallbackGroupID] = struct{}{}
+}
+
+// UnavailableFallbackGroupIDCleared returns if the "unavailable_fallback_group_id" field was cleared in this mutation.
+func (m *GroupMutation) UnavailableFallbackGroupIDCleared() bool {
+	_, ok := m.clearedFields[group.FieldUnavailableFallbackGroupID]
+	return ok
+}
+
+// ResetUnavailableFallbackGroupID resets all changes to the "unavailable_fallback_group_id" field.
+func (m *GroupMutation) ResetUnavailableFallbackGroupID() {
+	m.unavailable_fallback_group_id = nil
+	m.addunavailable_fallback_group_id = nil
+	delete(m.clearedFields, group.FieldUnavailableFallbackGroupID)
+}
+
+// SetAllowedClientProtocols sets the "allowed_client_protocols" field.
+func (m *GroupMutation) SetAllowedClientProtocols(dcp []domain.GroupClientProtocol) {
+	m.allowed_client_protocols = &dcp
+	m.appendallowed_client_protocols = nil
+}
+
+// AllowedClientProtocols returns the value of the "allowed_client_protocols" field in the mutation.
+func (m *GroupMutation) AllowedClientProtocols() (r []domain.GroupClientProtocol, exists bool) {
+	v := m.allowed_client_protocols
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllowedClientProtocols returns the old "allowed_client_protocols" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAllowedClientProtocols(ctx context.Context) (v []domain.GroupClientProtocol, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllowedClientProtocols is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllowedClientProtocols requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllowedClientProtocols: %w", err)
+	}
+	return oldValue.AllowedClientProtocols, nil
+}
+
+// AppendAllowedClientProtocols adds dcp to the "allowed_client_protocols" field.
+func (m *GroupMutation) AppendAllowedClientProtocols(dcp []domain.GroupClientProtocol) {
+	m.appendallowed_client_protocols = append(m.appendallowed_client_protocols, dcp...)
+}
+
+// AppendedAllowedClientProtocols returns the list of values that were appended to the "allowed_client_protocols" field in this mutation.
+func (m *GroupMutation) AppendedAllowedClientProtocols() ([]domain.GroupClientProtocol, bool) {
+	if len(m.appendallowed_client_protocols) == 0 {
+		return nil, false
+	}
+	return m.appendallowed_client_protocols, true
+}
+
+// ResetAllowedClientProtocols resets all changes to the "allowed_client_protocols" field.
+func (m *GroupMutation) ResetAllowedClientProtocols() {
+	m.allowed_client_protocols = nil
+	m.appendallowed_client_protocols = nil
 }
 
 // SetDuplicateOperationID sets the "duplicate_operation_id" field.
@@ -25213,7 +25574,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 57)
+	fields := make([]string, 0, 61)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -25249,6 +25610,18 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, group.FieldStatus)
+	}
+	if m.is_default != nil {
+		fields = append(fields, group.FieldIsDefault)
+	}
+	if m.session_isolation_enabled != nil {
+		fields = append(fields, group.FieldSessionIsolationEnabled)
+	}
+	if m.unavailable_fallback_group_id != nil {
+		fields = append(fields, group.FieldUnavailableFallbackGroupID)
+	}
+	if m.allowed_client_protocols != nil {
+		fields = append(fields, group.FieldAllowedClientProtocols)
 	}
 	if m.duplicate_operation_id != nil {
 		fields = append(fields, group.FieldDuplicateOperationID)
@@ -25417,6 +25790,14 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.IsExclusive()
 	case group.FieldStatus:
 		return m.Status()
+	case group.FieldIsDefault:
+		return m.IsDefault()
+	case group.FieldSessionIsolationEnabled:
+		return m.SessionIsolationEnabled()
+	case group.FieldUnavailableFallbackGroupID:
+		return m.UnavailableFallbackGroupID()
+	case group.FieldAllowedClientProtocols:
+		return m.AllowedClientProtocols()
 	case group.FieldDuplicateOperationID:
 		return m.DuplicateOperationID()
 	case group.FieldPlatform:
@@ -25540,6 +25921,14 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldIsExclusive(ctx)
 	case group.FieldStatus:
 		return m.OldStatus(ctx)
+	case group.FieldIsDefault:
+		return m.OldIsDefault(ctx)
+	case group.FieldSessionIsolationEnabled:
+		return m.OldSessionIsolationEnabled(ctx)
+	case group.FieldUnavailableFallbackGroupID:
+		return m.OldUnavailableFallbackGroupID(ctx)
+	case group.FieldAllowedClientProtocols:
+		return m.OldAllowedClientProtocols(ctx)
 	case group.FieldDuplicateOperationID:
 		return m.OldDuplicateOperationID(ctx)
 	case group.FieldPlatform:
@@ -25722,6 +26111,34 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStatus(v)
+		return nil
+	case group.FieldIsDefault:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIsDefault(v)
+		return nil
+	case group.FieldSessionIsolationEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionIsolationEnabled(v)
+		return nil
+	case group.FieldUnavailableFallbackGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUnavailableFallbackGroupID(v)
+		return nil
+	case group.FieldAllowedClientProtocols:
+		v, ok := value.([]domain.GroupClientProtocol)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllowedClientProtocols(v)
 		return nil
 	case group.FieldDuplicateOperationID:
 		v, ok := value.(string)
@@ -26052,6 +26469,9 @@ func (m *GroupMutation) AddedFields() []string {
 	if m.addpeak_rate_multiplier != nil {
 		fields = append(fields, group.FieldPeakRateMultiplier)
 	}
+	if m.addunavailable_fallback_group_id != nil {
+		fields = append(fields, group.FieldUnavailableFallbackGroupID)
+	}
 	if m.adddaily_limit_usd != nil {
 		fields = append(fields, group.FieldDailyLimitUsd)
 	}
@@ -26133,6 +26553,8 @@ func (m *GroupMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedRateMultiplier()
 	case group.FieldPeakRateMultiplier:
 		return m.AddedPeakRateMultiplier()
+	case group.FieldUnavailableFallbackGroupID:
+		return m.AddedUnavailableFallbackGroupID()
 	case group.FieldDailyLimitUsd:
 		return m.AddedDailyLimitUsd()
 	case group.FieldWeeklyLimitUsd:
@@ -26201,6 +26623,13 @@ func (m *GroupMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddPeakRateMultiplier(v)
+		return nil
+	case group.FieldUnavailableFallbackGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddUnavailableFallbackGroupID(v)
 		return nil
 	case group.FieldDailyLimitUsd:
 		v, ok := value.(float64)
@@ -26377,6 +26806,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldDescription) {
 		fields = append(fields, group.FieldDescription)
 	}
+	if m.FieldCleared(group.FieldUnavailableFallbackGroupID) {
+		fields = append(fields, group.FieldUnavailableFallbackGroupID)
+	}
 	if m.FieldCleared(group.FieldDuplicateOperationID) {
 		fields = append(fields, group.FieldDuplicateOperationID)
 	}
@@ -26438,6 +26870,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldDescription:
 		m.ClearDescription()
+		return nil
+	case group.FieldUnavailableFallbackGroupID:
+		m.ClearUnavailableFallbackGroupID()
 		return nil
 	case group.FieldDuplicateOperationID:
 		m.ClearDuplicateOperationID()
@@ -26524,6 +26959,18 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case group.FieldIsDefault:
+		m.ResetIsDefault()
+		return nil
+	case group.FieldSessionIsolationEnabled:
+		m.ResetSessionIsolationEnabled()
+		return nil
+	case group.FieldUnavailableFallbackGroupID:
+		m.ResetUnavailableFallbackGroupID()
+		return nil
+	case group.FieldAllowedClientProtocols:
+		m.ResetAllowedClientProtocols()
 		return nil
 	case group.FieldDuplicateOperationID:
 		m.ResetDuplicateOperationID()
@@ -47780,6 +48227,8 @@ type UserMutation struct {
 	addtotal_recharged            *float64
 	rpm_limit                     *int
 	addrpm_limit                  *int
+	api_key_limit                 *int
+	addapi_key_limit              *int
 	clearedFields                 map[string]struct{}
 	api_keys                      map[int64]struct{}
 	removedapi_keys               map[int64]struct{}
@@ -48986,6 +49435,62 @@ func (m *UserMutation) ResetRpmLimit() {
 	m.addrpm_limit = nil
 }
 
+// SetAPIKeyLimit sets the "api_key_limit" field.
+func (m *UserMutation) SetAPIKeyLimit(i int) {
+	m.api_key_limit = &i
+	m.addapi_key_limit = nil
+}
+
+// APIKeyLimit returns the value of the "api_key_limit" field in the mutation.
+func (m *UserMutation) APIKeyLimit() (r int, exists bool) {
+	v := m.api_key_limit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAPIKeyLimit returns the old "api_key_limit" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldAPIKeyLimit(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAPIKeyLimit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAPIKeyLimit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAPIKeyLimit: %w", err)
+	}
+	return oldValue.APIKeyLimit, nil
+}
+
+// AddAPIKeyLimit adds i to the "api_key_limit" field.
+func (m *UserMutation) AddAPIKeyLimit(i int) {
+	if m.addapi_key_limit != nil {
+		*m.addapi_key_limit += i
+	} else {
+		m.addapi_key_limit = &i
+	}
+}
+
+// AddedAPIKeyLimit returns the value that was added to the "api_key_limit" field in this mutation.
+func (m *UserMutation) AddedAPIKeyLimit() (r int, exists bool) {
+	v := m.addapi_key_limit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAPIKeyLimit resets all changes to the "api_key_limit" field.
+func (m *UserMutation) ResetAPIKeyLimit() {
+	m.api_key_limit = nil
+	m.addapi_key_limit = nil
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *UserMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -49722,7 +50227,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 24)
+	fields := make([]string, 0, 25)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -49795,6 +50300,9 @@ func (m *UserMutation) Fields() []string {
 	if m.rpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.api_key_limit != nil {
+		fields = append(fields, user.FieldAPIKeyLimit)
+	}
 	return fields
 }
 
@@ -49851,6 +50359,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.TotalRecharged()
 	case user.FieldRpmLimit:
 		return m.RpmLimit()
+	case user.FieldAPIKeyLimit:
+		return m.APIKeyLimit()
 	}
 	return nil, false
 }
@@ -49908,6 +50418,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldTotalRecharged(ctx)
 	case user.FieldRpmLimit:
 		return m.OldRpmLimit(ctx)
+	case user.FieldAPIKeyLimit:
+		return m.OldAPIKeyLimit(ctx)
 	}
 	return nil, fmt.Errorf("unknown User field %s", name)
 }
@@ -50085,6 +50597,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRpmLimit(v)
 		return nil
+	case user.FieldAPIKeyLimit:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAPIKeyLimit(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)
 }
@@ -50111,6 +50630,9 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addrpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.addapi_key_limit != nil {
+		fields = append(fields, user.FieldAPIKeyLimit)
+	}
 	return fields
 }
 
@@ -50131,6 +50653,8 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedTotalRecharged()
 	case user.FieldRpmLimit:
 		return m.AddedRpmLimit()
+	case user.FieldAPIKeyLimit:
+		return m.AddedAPIKeyLimit()
 	}
 	return nil, false
 }
@@ -50181,6 +50705,13 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddRpmLimit(v)
+		return nil
+	case user.FieldAPIKeyLimit:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAPIKeyLimit(v)
 		return nil
 	}
 	return fmt.Errorf("unknown User numeric field %s", name)
@@ -50319,6 +50850,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldRpmLimit:
 		m.ResetRpmLimit()
+		return nil
+	case user.FieldAPIKeyLimit:
+		m.ResetAPIKeyLimit()
 		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)

@@ -32,6 +32,12 @@ func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string
 	if len(platform) > 0 && platform[0] != "" {
 		groupPlatform = platform[0]
 	}
+	allowedProtocols := []service.GroupClientProtocol{
+		service.GroupClientProtocolAnthropicMessages,
+		service.GroupClientProtocolOpenAIResponses,
+		service.GroupClientProtocolOpenAIChatCompletions,
+		service.GroupClientProtocolGeminiGenerateContent,
+	}
 	RegisterGatewayRoutes(
 		router,
 		&handler.Handlers{
@@ -43,7 +49,10 @@ func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string
 			groupID := int64(1)
 			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
 				GroupID: &groupID,
-				Group:   &service.Group{Platform: groupPlatform},
+				Group: &service.Group{
+					Platform:               groupPlatform,
+					AllowedClientProtocols: allowedProtocols,
+				},
 			})
 			c.Next()
 		}),

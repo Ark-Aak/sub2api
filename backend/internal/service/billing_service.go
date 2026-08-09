@@ -90,24 +90,26 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
-	InputPricePerToken                 float64 // 每token输入价格 (USD)
-	InputPricePerTokenPriority         float64 // priority service tier 下每token输入价格 (USD)
-	ImageInputPricePerToken            float64 // 图片输入 token 价格 (USD)，用于多模态 embedding 等图文不同价场景；为 0 时回退到 InputPricePerToken
-	OutputPricePerToken                float64 // 每token输出价格 (USD)
-	OutputPricePerTokenPriority        float64 // priority service tier 下每token输出价格 (USD)
-	CacheCreationPricePerToken         float64 // 缓存创建每token价格 (USD)
-	CacheCreationPricePerTokenPriority float64 // priority service tier 下缓存创建每token价格 (USD)
-	CacheCreationPriceExplicit         bool    // 是否由渠道/区间定价显式设定（为 true 时即使 == 0 也不回退）
-	CacheReadPricePerToken             float64 // 缓存读取每token价格 (USD)
-	CacheReadPricePerTokenPriority     float64 // priority service tier 下缓存读取每token价格 (USD)
-	CacheCreation5mPrice               float64 // 5分钟缓存创建每token价格 (USD)
-	CacheCreation1hPrice               float64 // 1小时缓存创建每token价格 (USD)
-	SupportsCacheBreakdown             bool    // 是否支持详细的缓存分类
-	LongContextInputThreshold          int     // 超过阈值后按整次会话提升输入价格
-	LongContextInputMultiplier         float64 // 长上下文整次会话输入倍率
-	LongContextOutputMultiplier        float64 // 长上下文整次会话输出倍率
-	ImageOutputPricePerToken           float64 // 图片输出 token 价格 (USD)
-	ImageOutputPriceExplicit           bool    // 是否由渠道定价显式设定（为 true 时即使 == 0 也不回退）
+	InputPricePerToken                 float64  // 每token输入价格 (USD)
+	InputPricePerTokenPriority         float64  // priority service tier 下每token输入价格 (USD)
+	ImageInputPricePerToken            float64  // 图片输入 token 价格 (USD)，用于多模态 embedding 等图文不同价场景；为 0 时回退到 InputPricePerToken
+	OutputPricePerToken                float64  // 每token输出价格 (USD)
+	OutputPricePerTokenPriority        float64  // priority service tier 下每token输出价格 (USD)
+	CacheCreationPricePerToken         float64  // 缓存创建每token价格 (USD)
+	CacheCreationPricePerTokenPriority float64  // priority service tier 下缓存创建每token价格 (USD)
+	CacheCreationPriceExplicit         bool     // 是否由渠道/区间定价显式设定（为 true 时即使 == 0 也不回退）
+	CacheReadPricePerToken             float64  // 缓存读取每token价格 (USD)
+	CacheReadPricePerTokenPriority     float64  // priority service tier 下缓存读取每token价格 (USD)
+	CacheCreation5mPrice               float64  // 5分钟缓存创建每token价格 (USD)
+	CacheCreation1hPrice               float64  // 1小时缓存创建每token价格 (USD)
+	SupportsCacheBreakdown             bool     // 是否支持详细的缓存分类
+	SupportsServiceTier                bool     // 是否支持 service_tier（Fast/Flex）
+	FastModeMultiplier                 *float64 // 渠道配置的 Fast 收费倍率；nil 表示使用模型默认价格
+	LongContextInputThreshold          int      // 超过阈值后按整次会话提升输入价格
+	LongContextInputMultiplier         float64  // 长上下文整次会话输入倍率
+	LongContextOutputMultiplier        float64  // 长上下文整次会话输出倍率
+	ImageOutputPricePerToken           float64  // 图片输出 token 价格 (USD)
+	ImageOutputPriceExplicit           bool     // 是否由渠道定价显式设定（为 true 时即使 == 0 也不回退）
 }
 
 const (
@@ -137,6 +139,27 @@ func serviceTierCostMultiplier(serviceTier string) float64 {
 	default:
 		return 1.0
 	}
+}
+
+func normalizedFastModeMultiplier(pricing *ModelPricing) (float64, bool) {
+	if pricing == nil || pricing.FastModeMultiplier == nil {
+		return 1, false
+	}
+	if *pricing.FastModeMultiplier < 0 {
+		return 0, true
+	}
+	return *pricing.FastModeMultiplier, true
+}
+
+func applyChannelFastModeMultiplier(pricing *ModelPricing, channelPricing *ChannelModelPricing) {
+	if pricing == nil || channelPricing == nil || channelPricing.FastModeMultiplier == nil {
+		return
+	}
+	multiplier := *channelPricing.FastModeMultiplier
+	if multiplier < 0 {
+		multiplier = 0
+	}
+	pricing.FastModeMultiplier = &multiplier
 }
 
 // UsageTokens 使用的token数量
@@ -260,7 +283,9 @@ func (s *BillingService) initFallbackPricing() {
 
 	// Claude 4.8 Opus / Claude Opus 5（官方同价：$5 输入 / $25 输出 per MTok）。
 	// 缺少这两条时 getFallbackPricing 会掉到 claude-3-opus（$15/$75），造成 3 倍超收。
-	s.fallbackPrices["claude-opus-4.8"] = s.fallbackPrices["claude-opus-4.7"]
+	claudeOpus48 := *s.fallbackPrices["claude-opus-4.7"]
+	claudeOpus48.SupportsServiceTier = true
+	s.fallbackPrices["claude-opus-4.8"] = &claudeOpus48
 	s.fallbackPrices["claude-opus-5"] = s.fallbackPrices["claude-opus-4.8"]
 
 	// Gemini 3.1 Pro
@@ -612,6 +637,15 @@ func (s *BillingService) initFallbackPricing() {
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
 	}
+
+	// Explicit priority prices are also an authoritative local capability
+	// signal when the remote pricing catalog is unavailable.
+	for _, pricing := range s.fallbackPrices {
+		if pricing.InputPricePerTokenPriority > 0 || pricing.OutputPricePerTokenPriority > 0 ||
+			pricing.CacheCreationPricePerTokenPriority > 0 || pricing.CacheReadPricePerTokenPriority > 0 {
+			pricing.SupportsServiceTier = true
+		}
+	}
 }
 
 // getFallbackPricing 根据模型系列获取回退价格
@@ -854,6 +888,7 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 				CacheCreation5mPrice:               price5m,
 				CacheCreation1hPrice:               price1h,
 				SupportsCacheBreakdown:             enableBreakdown,
+				SupportsServiceTier:                litellmPricing.SupportsServiceTier,
 				LongContextInputThreshold:          litellmPricing.LongContextInputTokenThreshold,
 				LongContextInputMultiplier:         litellmPricing.LongContextInputCostMultiplier,
 				LongContextOutputMultiplier:        litellmPricing.LongContextOutputCostMultiplier,
@@ -916,6 +951,7 @@ func (s *BillingService) GetModelPricingWithChannel(model string, channelPricing
 	}
 	pricing.ImageOutputPriceExplicit = true
 	applyChannelImageInputPrice(channelPricing, pricing)
+	applyChannelFastModeMultiplier(pricing, channelPricing)
 	return pricing, nil
 }
 
@@ -1025,18 +1061,26 @@ func (s *BillingService) computeTokenBreakdown(
 	cacheCreationMultiplier := 1.0
 	tierMultiplier := 1.0
 
-	if usePriorityServiceTierPricing(serviceTier, pricing) {
-		if pricing.InputPricePerTokenPriority > 0 {
-			inputPrice = pricing.InputPricePerTokenPriority
-		}
-		if pricing.OutputPricePerTokenPriority > 0 {
-			outputPrice = pricing.OutputPricePerTokenPriority
-		}
-		if pricing.CacheReadPricePerTokenPriority > 0 {
-			cacheReadPrice = pricing.CacheReadPricePerTokenPriority
-		}
-		if pricing.CacheCreationPricePerTokenPriority > 0 {
-			cacheCreationPrice = pricing.CacheCreationPricePerTokenPriority
+	if normalizeBillingServiceTier(serviceTier) == OpenAIFastTierPriority {
+		if fastMultiplier, configured := normalizedFastModeMultiplier(pricing); configured {
+			// Use the final standard prices as the base so built-in priority
+			// prices and the channel multiplier are never applied together.
+			tierMultiplier = fastMultiplier
+		} else if usePriorityServiceTierPricing(serviceTier, pricing) {
+			if pricing.InputPricePerTokenPriority > 0 {
+				inputPrice = pricing.InputPricePerTokenPriority
+			}
+			if pricing.OutputPricePerTokenPriority > 0 {
+				outputPrice = pricing.OutputPricePerTokenPriority
+			}
+			if pricing.CacheReadPricePerTokenPriority > 0 {
+				cacheReadPrice = pricing.CacheReadPricePerTokenPriority
+			}
+			if pricing.CacheCreationPricePerTokenPriority > 0 {
+				cacheCreationPrice = pricing.CacheCreationPricePerTokenPriority
+			}
+		} else {
+			tierMultiplier = serviceTierCostMultiplier(serviceTier)
 		}
 	} else {
 		tierMultiplier = serviceTierCostMultiplier(serviceTier)

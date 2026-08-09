@@ -65,7 +65,6 @@ func newAliyunAuthServiceForTest(cfg *config.Config, settings map[string]string,
 		NewTurnstileService(settingService, &turnstileVerifierSpy{}),
 		nil, // emailQueueService
 		nil, // promoService
-		nil, // defaultSubAssigner
 		nil, // affiliateService
 		nil, // userPlatformQuotaRepo
 	)

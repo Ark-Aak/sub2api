@@ -33,6 +33,8 @@ type User struct {
 
 	// RPMLimit 用户级每分钟请求数上限（0 = 不限制），仅在所用分组未设置 rpm_limit 时作为兜底生效。
 	RPMLimit int `json:"rpm_limit"`
+	// APIKeyLimit is the maximum number of user-managed keys; zero is unlimited.
+	APIKeyLimit int `json:"api_key_limit"`
 
 	APIKeys       []APIKey           `json:"api_keys,omitempty"`
 	Subscriptions []UserSubscription `json:"subscriptions,omitempty"`
@@ -51,21 +53,24 @@ type AdminUser struct {
 }
 
 type APIKey struct {
-	ID          int64      `json:"id"`
-	UserID      int64      `json:"user_id"`
-	Key         string     `json:"key"`
-	Name        string     `json:"name"`
-	GroupID     *int64     `json:"group_id"`
-	Status      string     `json:"status"`
-	IPWhitelist []string   `json:"ip_whitelist"`
-	IPBlacklist []string   `json:"ip_blacklist"`
-	LastUsedAt  *time.Time `json:"last_used_at"`
-	LastUsedIP  *string    `json:"last_used_ip"`
-	Quota       float64    `json:"quota"`      // Quota limit in USD (0 = unlimited)
-	QuotaUsed   float64    `json:"quota_used"` // Used quota amount in USD
-	ExpiresAt   *time.Time `json:"expires_at"` // Expiration time (nil = never expires)
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID                                    int64             `json:"id"`
+	UserID                                int64             `json:"user_id"`
+	Key                                   string            `json:"key"`
+	Name                                  string            `json:"name"`
+	GroupID                               *int64            `json:"group_id"`
+	Status                                string            `json:"status"`
+	FastModePolicy                        string            `json:"fast_mode_policy"`
+	ModelMapping                          map[string]string `json:"model_mapping"`
+	FallbackToDefaultGroupWhenUnavailable bool              `json:"fallback_to_default_group_when_unavailable"`
+	IPWhitelist                           []string          `json:"ip_whitelist"`
+	IPBlacklist                           []string          `json:"ip_blacklist"`
+	LastUsedAt                            *time.Time        `json:"last_used_at"`
+	LastUsedIP                            *string           `json:"last_used_ip"`
+	Quota                                 float64           `json:"quota"`      // Quota limit in USD (0 = unlimited)
+	QuotaUsed                             float64           `json:"quota_used"` // Used quota amount in USD
+	ExpiresAt                             *time.Time        `json:"expires_at"` // Expiration time (nil = never expires)
+	CreatedAt                             time.Time         `json:"created_at"`
+	UpdatedAt                             time.Time         `json:"updated_at"`
 	// CurrentConcurrency is the real-time active request count for this API key.
 	CurrentConcurrency int `json:"current_concurrency"`
 
@@ -88,13 +93,17 @@ type APIKey struct {
 }
 
 type Group struct {
-	ID             int64   `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Platform       string  `json:"platform"`
-	RateMultiplier float64 `json:"rate_multiplier"`
-	IsExclusive    bool    `json:"is_exclusive"`
-	Status         string  `json:"status"`
+	ID                         int64                        `json:"id"`
+	Name                       string                       `json:"name"`
+	Description                string                       `json:"description"`
+	Platform                   string                       `json:"platform"`
+	RateMultiplier             float64                      `json:"rate_multiplier"`
+	IsExclusive                bool                         `json:"is_exclusive"`
+	IsDefault                  bool                         `json:"is_default"`
+	Status                     string                       `json:"status"`
+	SessionIsolationEnabled    bool                         `json:"session_isolation_enabled"`
+	UnavailableFallbackGroupID *int64                       `json:"unavailable_fallback_group_id"`
+	AllowedClientProtocols     []domain.GroupClientProtocol `json:"allowed_client_protocols"`
 
 	SubscriptionType string   `json:"subscription_type"`
 	DailyLimitUSD    *float64 `json:"daily_limit_usd"`

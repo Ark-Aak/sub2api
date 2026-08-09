@@ -478,15 +478,29 @@ func TestOpenAIGatewayService_BindHTTPResponseAccount(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
 	groupID := int64(4201)
-	c.Set("api_key", &APIKey{ID: 501, GroupID: &groupID})
+	c.Set("api_key", &APIKey{
+		ID:      501,
+		UserID:  601,
+		GroupID: &groupID,
+		Group:   &Group{ID: groupID, SessionIsolationEnabled: true},
+	})
 
-	svc := &OpenAIGatewayService{}
+	ownerStore := &sessionOwnerStoreStub{}
+	svc := &OpenAIGatewayService{sessionOwnerStore: ownerStore}
 	account := &Account{ID: 37001, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	svc.bindHTTPResponseAccount(context.Background(), c, account, "resp_http_001")
 
 	got, err := svc.getOpenAIWSStateStore().GetResponseAccount(context.Background(), groupID, "resp_http_001")
 	require.NoError(t, err)
 	require.Equal(t, account.ID, got)
+	owner, err := ownerStore.GetSessionOwnerGroupID(
+		context.Background(),
+		601,
+		SessionIsolationSourceOpenAIPreviousResponse,
+		DeriveSessionHashFromSeed("resp_http_001"),
+	)
+	require.NoError(t, err)
+	require.Equal(t, groupID, owner)
 }
 
 func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t *testing.T) {

@@ -249,11 +249,59 @@ export default {
     currentExpiration: '当前过期时间',
     expiresAt: '过期时间',
     noExpiration: '永久有效',
+    requestPolicy: {
+      title: '请求策略',
+      hint: '这些设置只影响通过此 API 密钥发起的请求。',
+      fastMode: 'Fast 策略',
+      fastModeHint: '强制开启仅在该模型支持 Fast、已有 priority 定价或渠道配置了 Fast 计费倍率时生效。',
+      fastModeFollow: '跟随请求',
+      fastModeOn: '强制开启 Fast',
+      fastModeOff: '强制关闭 Fast',
+      unavailableFallback: '分组不可用时回退',
+      unavailableFallbackHint: '绑定分组停用或调度快照明确无可用账号时，切换到指定回退组或同平台默认组。',
+      modelAliases: '模型别名',
+      modelAliasesHint: '客户端模型名映射到站内模型名；来源可在末尾使用一个 * 通配符。',
+      addAlias: '添加别名',
+      removeAlias: '删除别名',
+      aliasSource: '客户端模型名',
+      aliasTarget: '站内模型名',
+      noAliases: '未配置模型别名。',
+      aliasRequired: '模型别名的来源和目标都不能为空。',
+      aliasWildcardInvalid: '来源模型只能在末尾使用一个 * 通配符。',
+      targetWildcardInvalid: '目标模型不能包含通配符。',
+      aliasMustDiffer: '模型别名的来源和目标不能相同。',
+      aliasDuplicate: '来源模型“{source}”重复。'
+    },
     status: {
       active: '活跃',
       inactive: '已停用',
       quota_exhausted: '额度耗尽',
       expired: '已过期'
+    }
+  },
+
+  usageRanking: {
+    title: '全站用量排行',
+    description: '按所选时间范围内的 Token 总量查看全站用户排行',
+    totalTokens: '全站 Token',
+    totalRequests: '全站请求数',
+    totalCost: '全站实际消费',
+    timeRange: '时间范围',
+    showTop: '显示',
+    topCount: '前 {count} 名',
+    you: '这是你',
+    empty: '暂无排行数据',
+    emptyHint: '所选时间范围内还没有可统计的使用记录。',
+    loadFailed: '加载用量排行失败',
+    columns: {
+      rank: '排名',
+      user: '用户',
+      requests: '请求数',
+      input: '输入 Token',
+      output: '输出 Token',
+      cache: '缓存 Token',
+      total: '总 Token',
+      cost: '实际消费'
     }
   },
 

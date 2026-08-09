@@ -571,9 +571,10 @@ type ClaudeUsage struct {
 
 // ForwardResult 转发结果
 type ForwardResult struct {
-	RequestID string
-	Usage     ClaudeUsage
-	Model     string
+	RequestID  string
+	ResponseID string
+	Usage      ClaudeUsage
+	Model      string
 	// UpstreamModel is the actual upstream model after mapping.
 	// Prefer empty when it is identical to Model; persistence normalizes equal values away as no-op mappings.
 	UpstreamModel string
@@ -713,6 +714,7 @@ type GatewayService struct {
 	userSubRepo           UserSubscriptionRepository
 	userGroupRateRepo     UserGroupRateRepository
 	cache                 GatewayCache
+	sessionOwnerStore     SessionOwnerStore
 	digestStore           *DigestSessionStore
 	cfg                   *config.Config
 	schedulerSnapshot     *SchedulerSnapshotService
@@ -787,6 +789,7 @@ func NewGatewayService(
 		userSubRepo:           userSubRepo,
 		userGroupRateRepo:     userGroupRateRepo,
 		cache:                 cache,
+		sessionOwnerStore:     sessionOwnerStoreFromCache(cache),
 		digestStore:           digestStore,
 		cfg:                   cfg,
 		schedulerSnapshot:     schedulerSnapshot,

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,17 +46,20 @@ func (r codexModelsFailoverAccountRepo) ListSchedulableByPlatform(_ context.Cont
 
 type codexModelsFailoverHTTPUpstream struct {
 	service.HTTPUpstream
-	mu          sync.Mutex
-	accountIDs  []int64
-	firstErr    error
-	firstStatus int
-	firstBody   string
-	statuses    map[int64]int
+	mu                 sync.Mutex
+	accountIDs         []int64
+	ifNoneMatchHeaders []string
+	firstErr           error
+	firstStatus        int
+	firstBody          string
+	firstETag          string
+	statuses           map[int64]int
 }
 
-func (u *codexModelsFailoverHTTPUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+func (u *codexModelsFailoverHTTPUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	u.mu.Lock()
 	u.accountIDs = append(u.accountIDs, accountID)
+	u.ifNoneMatchHeaders = append(u.ifNoneMatchHeaders, req.Header.Get("If-None-Match"))
 	u.mu.Unlock()
 
 	status, hasStatus := u.statuses[accountID]
@@ -64,10 +68,14 @@ func (u *codexModelsFailoverHTTPUpstream) Do(_ *http.Request, _ string, accountI
 			return nil, u.firstErr
 		}
 		if u.firstBody != "" && !hasStatus {
+			header := make(http.Header)
+			if u.firstETag != "" {
+				header.Set("ETag", u.firstETag)
+			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Status:     "200 OK",
-				Header:     make(http.Header),
+				Header:     header,
 				Body:       io.NopCloser(strings.NewReader(u.firstBody)),
 			}, nil
 		}
@@ -98,6 +106,60 @@ func (u *codexModelsFailoverHTTPUpstream) calls() []int64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]int64(nil), u.accountIDs...)
+}
+
+func (u *codexModelsFailoverHTTPUpstream) conditionalHeaders() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.ifNoneMatchHeaders...)
+}
+
+func TestCodexModelsAddsExactAliasesAndUsesRepresentationETag(t *testing.T) {
+	handler, upstream, groupID := newCodexModelsFailoverTestHandler(http.StatusOK)
+	upstream.firstBody = `{"models":[{"slug":"gpt-5.6-sol","display_name":"Sol","metadata":{"version":2}}]}`
+	upstream.firstETag = `"upstream-etag"`
+
+	apiKey := &service.APIKey{
+		GroupID: &groupID,
+		Group:   &service.Group{ID: groupID, Platform: service.PlatformOpenAI},
+		ModelMapping: map[string]string{
+			"client-sol": "gpt-5.6-sol",
+			"missing":    "gpt-missing",
+			"family-*":   "gpt-5.6-sol",
+		},
+	}
+	first := performCodexModelsRequestWithAPIKey(t, handler, apiKey, `"client-etag"`)
+	if first.Code != http.StatusOK {
+		t.Fatalf("status: got %d, want %d; body=%s", first.Code, http.StatusOK, first.Body.String())
+	}
+	var envelope struct {
+		Models []struct {
+			Slug        string         `json:"slug"`
+			DisplayName string         `json:"display_name"`
+			Metadata    map[string]any `json:"metadata"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(envelope.Models) != 2 || envelope.Models[1].Slug != "client-sol" {
+		t.Fatalf("unexpected alias-expanded models: %+v", envelope.Models)
+	}
+	if envelope.Models[1].DisplayName != "Sol" || envelope.Models[1].Metadata["version"] != float64(2) {
+		t.Fatalf("alias did not preserve target metadata: %+v", envelope.Models[1])
+	}
+	representationETag := first.Header().Get("ETag")
+	if representationETag == "" || representationETag == upstream.firstETag {
+		t.Fatalf("expected a local representation ETag, got %q", representationETag)
+	}
+	if got := upstream.conditionalHeaders(); len(got) != 1 || got[0] != "" {
+		t.Fatalf("alias request forwarded a client conditional ETag upstream: %v", got)
+	}
+
+	second := performCodexModelsRequestWithAPIKey(t, handler, apiKey, representationETag)
+	if second.Code != http.StatusNotModified {
+		t.Fatalf("conditional status: got %d, want %d; body=%s", second.Code, http.StatusNotModified, second.Body.String())
+	}
 }
 
 func TestCodexModelsCanceledRequestDoesNotWriteResponse(t *testing.T) {
@@ -288,15 +350,24 @@ func newCodexModelsFailoverTestHandlerWithAccountCount(firstStatus, accountCount
 
 func performCodexModelsRequest(t *testing.T, handler *OpenAIGatewayHandler, groupID int64) *httptest.ResponseRecorder {
 	t.Helper()
+	return performCodexModelsRequestWithAPIKey(t, handler, &service.APIKey{
+		GroupID: &groupID,
+		Group:   &service.Group{ID: groupID, Platform: service.PlatformOpenAI},
+	}, "")
+}
+
+func performCodexModelsRequestWithAPIKey(t *testing.T, handler *OpenAIGatewayHandler, apiKey *service.APIKey, ifNoneMatch string) *httptest.ResponseRecorder {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.144.0", nil)
-	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-		GroupID: &groupID,
-		Group:   &service.Group{ID: groupID, Platform: service.PlatformOpenAI},
-	})
+	if ifNoneMatch != "" {
+		c.Request.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 
 	handler.CodexModels(c)
+	c.Writer.WriteHeaderNow()
 	return recorder
 }
 

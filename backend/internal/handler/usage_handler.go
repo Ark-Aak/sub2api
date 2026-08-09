@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -390,6 +391,110 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 	}
 
 	response.Success(c, dto.UsageLogFromService(record))
+}
+
+// Ranking returns the global, privacy-safe user ranking for a time range.
+// GET /api/v1/usage/ranking
+func (h *UsageHandler) Ranking(c *gin.Context) {
+	if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	userTZ := c.Query("timezone")
+	now := timezone.NowInUserLocation(userTZ)
+	startTime, endTime, err := parseUsageRankingTimeRange(c, now, userTZ)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	limit := parseUsageRankingLimit(c)
+	ranking, err := h.usageService.GetUsageRanking(c.Request.Context(), startTime, endTime, limit)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"ranking":           ranking.Ranking,
+		"total_requests":    ranking.TotalRequests,
+		"total_tokens":      ranking.TotalTokens,
+		"total_actual_cost": ranking.TotalActualCost,
+		"start_date":        startTime.Format("2006-01-02"),
+		"end_date":          usageRankingDisplayEndDate(endTime),
+		"limit":             limit,
+	})
+}
+
+func parseUsageRankingLimit(c *gin.Context) int {
+	limit := service.DefaultUsageRankingLimit
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > service.MaxUsageRankingLimit {
+		limit = service.MaxUsageRankingLimit
+	}
+	return limit
+}
+
+func parseUsageRankingTimeRange(c *gin.Context, now time.Time, userTZ string) (time.Time, time.Time, error) {
+	startRaw := strings.TrimSpace(c.Query("start_date"))
+	endRaw := strings.TrimSpace(c.Query("end_date"))
+	defaultStart := timezone.StartOfDayInUserLocation(now, userTZ)
+	defaultEnd := defaultStart.AddDate(0, 0, 1)
+	if startRaw == "" && endRaw == "" {
+		return defaultStart, defaultEnd, nil
+	}
+
+	startTime := defaultStart
+	endTime := defaultEnd
+	if startRaw != "" {
+		parsed, _, err := parseUsageRankingDateTime(startRaw, userTZ)
+		if err != nil {
+			return time.Time{}, time.Time{}, errors.New("invalid start_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
+		}
+		startTime = parsed
+	}
+	if endRaw != "" {
+		parsed, dateOnly, err := parseUsageRankingDateTime(endRaw, userTZ)
+		if err != nil {
+			return time.Time{}, time.Time{}, errors.New("invalid end_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
+		}
+		if dateOnly {
+			parsed = parsed.AddDate(0, 0, 1)
+		}
+		endTime = parsed
+	}
+	if !endTime.After(startTime) {
+		return time.Time{}, time.Time{}, errors.New("end_date must be later than start_date")
+	}
+	return startTime, endTime, nil
+}
+
+func parseUsageRankingDateTime(value, userTZ string) (time.Time, bool, error) {
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, false, nil
+	}
+	layouts := []struct {
+		layout   string
+		dateOnly bool
+	}{
+		{layout: "2006-01-02", dateOnly: true},
+		{layout: "2006-01-02T15:04:05"},
+		{layout: "2006-01-02T15:04"},
+		{layout: "2006-01-02 15:04:05"},
+		{layout: "2006-01-02 15:04"},
+	}
+	for _, candidate := range layouts {
+		if parsed, err := timezone.ParseInUserLocation(candidate.layout, value, userTZ); err == nil {
+			return parsed, candidate.dateOnly, nil
+		}
+	}
+	return time.Time{}, false, errors.New("invalid date time")
+}
+
+func usageRankingDisplayEndDate(endTime time.Time) string {
+	return endTime.Add(-time.Nanosecond).Format("2006-01-02")
 }
 
 // Stats handles getting usage statistics

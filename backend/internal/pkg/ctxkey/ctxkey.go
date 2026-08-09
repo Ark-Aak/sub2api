@@ -29,6 +29,9 @@ const (
 	// Model 请求模型标识（用于统一请求链路日志字段）。
 	Model Key = "ctx_model"
 
+	// ClientModel is the client-visible alias before internal model mapping.
+	ClientModel Key = "ctx_client_model"
+
 	// Platform 当前请求最终命中的平台（用于统一请求链路日志字段）。
 	Platform Key = "ctx_platform"
 
@@ -62,6 +65,9 @@ const (
 	// UserID 认证后的 Sub2API 用户 ID，由 API Key 认证中间件设置。
 	// 供 service 层执行用户级策略，不能使用客户端请求体中的 user 标识替代。
 	UserID Key = "ctx_user_id"
+
+	// APIKeyFastModePolicy is trusted only when written by API key authentication.
+	APIKeyFastModePolicy Key = "ctx_api_key_fast_mode_policy"
 
 	// IsMaxTokensOneHaikuRequest 标识当前请求是否为 max_tokens=1 + haiku 模型的探测请求
 	// 用于 ClaudeCodeOnly 验证绕过（绕过 system prompt 检查，但仍需验证 User-Agent）

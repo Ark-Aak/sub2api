@@ -508,6 +508,93 @@
           </Select>
         </div>
 
+        <div class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-700">
+          <div>
+            <label class="input-label">{{ t('keys.requestPolicy.title') }}</label>
+            <p class="input-hint">{{ t('keys.requestPolicy.hint') }}</p>
+          </div>
+
+          <div>
+            <label class="input-label">{{ t('keys.requestPolicy.fastMode') }}</label>
+            <Select
+              v-model="formData.fast_mode_policy"
+              :options="fastModePolicyOptions"
+            />
+            <p class="input-hint">{{ t('keys.requestPolicy.fastModeHint') }}</p>
+          </div>
+
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <label class="input-label mb-0">{{ t('keys.requestPolicy.unavailableFallback') }}</label>
+              <p class="input-hint">{{ t('keys.requestPolicy.unavailableFallbackHint') }}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="formData.fallback_to_default_group_when_unavailable"
+              @click="formData.fallback_to_default_group_when_unavailable = !formData.fallback_to_default_group_when_unavailable"
+              :class="[
+                'relative mt-0.5 inline-flex h-5 w-9 flex-shrink-0 rounded-full border-2 border-transparent transition-colors',
+                formData.fallback_to_default_group_when_unavailable
+                  ? 'bg-primary-600'
+                  : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transition-transform',
+                  formData.fallback_to_default_group_when_unavailable ? 'translate-x-4' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <label class="input-label mb-0">{{ t('keys.requestPolicy.modelAliases') }}</label>
+                <p class="input-hint">{{ t('keys.requestPolicy.modelAliasesHint') }}</p>
+              </div>
+              <button type="button" class="btn btn-secondary px-2.5 py-1.5 text-xs" @click="addModelMappingRow">
+                <Icon name="plus" size="sm" class="mr-1" />
+                {{ t('keys.requestPolicy.addAlias') }}
+              </button>
+            </div>
+            <div v-if="formData.model_mapping_rows.length > 0" class="mt-3 space-y-2">
+              <div
+                v-for="(row, index) in formData.model_mapping_rows"
+                :key="index"
+                class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2"
+              >
+                <input
+                  v-model="row.source"
+                  type="text"
+                  class="input min-w-0 font-mono text-sm"
+                  :placeholder="t('keys.requestPolicy.aliasSource')"
+                />
+                <Icon name="arrowRight" size="sm" class="text-gray-400" />
+                <input
+                  v-model="row.target"
+                  type="text"
+                  class="input min-w-0 font-mono text-sm"
+                  :placeholder="t('keys.requestPolicy.aliasTarget')"
+                />
+                <button
+                  type="button"
+                  class="rounded p-2 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
+                  :title="t('keys.requestPolicy.removeAlias')"
+                  @click="removeModelMappingRow(index)"
+                >
+                  <Icon name="trash" size="sm" />
+                </button>
+              </div>
+            </div>
+            <p v-else class="mt-3 text-xs text-gray-400 dark:text-gray-500">
+              {{ t('keys.requestPolicy.noAliases') }}
+            </p>
+          </div>
+        </div>
+
         <!-- Custom Key Section (only for create) -->
         <div v-if="!showEditModal" class="space-y-3">
           <div class="flex items-center justify-between">
@@ -1141,7 +1228,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
+	import type { ApiKey, ApiKeyFastModePolicy, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
@@ -1170,6 +1257,11 @@ interface GroupOption {
   peakRateMultiplier: number
   subscriptionType: SubscriptionType
   platform: GroupPlatform
+}
+
+interface ModelMappingRow {
+  source: string
+  target: string
 }
 
 const appStore = useAppStore()
@@ -1332,6 +1424,9 @@ const formData = ref({
   name: '',
   group_id: null as number | null,
   status: 'active' as 'active' | 'inactive',
+  fast_mode_policy: 'follow_request' as ApiKeyFastModePolicy,
+  fallback_to_default_group_when_unavailable: false,
+  model_mapping_rows: [] as ModelMappingRow[],
   use_custom_key: false,
   custom_key: '',
   enable_ip_restriction: false,
@@ -1370,6 +1465,51 @@ const statusOptions = computed(() => [
   { value: 'active', label: t('common.active') },
   { value: 'inactive', label: t('common.inactive') }
 ])
+
+const fastModePolicyOptions = computed(() => [
+  { value: 'follow_request', label: t('keys.requestPolicy.fastModeFollow') },
+  { value: 'force_on', label: t('keys.requestPolicy.fastModeOn') },
+  { value: 'force_off', label: t('keys.requestPolicy.fastModeOff') }
+])
+
+const addModelMappingRow = () => {
+  formData.value.model_mapping_rows.push({ source: '', target: '' })
+}
+
+const removeModelMappingRow = (index: number) => {
+  formData.value.model_mapping_rows.splice(index, 1)
+}
+
+const buildModelMapping = (): Record<string, string> | null => {
+  const mapping: Record<string, string> = {}
+  for (const row of formData.value.model_mapping_rows) {
+    const source = row.source.trim()
+    const target = row.target.trim()
+    if (!source && !target) continue
+    if (!source || !target) {
+      appStore.showError(t('keys.requestPolicy.aliasRequired'))
+      return null
+    }
+    if ((source.match(/\*/g)?.length ?? 0) > 1 || (source.includes('*') && !source.endsWith('*'))) {
+      appStore.showError(t('keys.requestPolicy.aliasWildcardInvalid'))
+      return null
+    }
+    if (target.includes('*')) {
+      appStore.showError(t('keys.requestPolicy.targetWildcardInvalid'))
+      return null
+    }
+    if (source === target) {
+      appStore.showError(t('keys.requestPolicy.aliasMustDiffer'))
+      return null
+    }
+    if (Object.prototype.hasOwnProperty.call(mapping, source)) {
+      appStore.showError(t('keys.requestPolicy.aliasDuplicate', { source }))
+      return null
+    }
+    mapping[source] = target
+  }
+  return mapping
+}
 
 const shouldSubmitEditStatus = (key: ApiKey, status: 'active' | 'inactive') => {
   if (key.status === 'quota_exhausted' || key.status === 'expired') {
@@ -1566,6 +1706,9 @@ const editKey = (key: ApiKey) => {
     name: key.name,
     group_id: key.group_id,
     status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
+    fast_mode_policy: key.fast_mode_policy || 'follow_request',
+    fallback_to_default_group_when_unavailable: key.fallback_to_default_group_when_unavailable ?? false,
+    model_mapping_rows: Object.entries(key.model_mapping || {}).map(([source, target]) => ({ source, target })),
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: hasIPRestriction,
@@ -1681,6 +1824,9 @@ const handleSubmit = async () => {
     }
   }
 
+  const modelMapping = buildModelMapping()
+  if (modelMapping === null) return
+
   // Parse IP lists only if IP restriction is enabled
   const parseIPList = (text: string): string[] =>
     text.split('\n').map(ip => ip.trim()).filter(ip => ip.length > 0)
@@ -1729,6 +1875,10 @@ const handleSubmit = async () => {
         rate_limit_5h: rateLimitData.rate_limit_5h,
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
+        fast_mode_policy: formData.value.fast_mode_policy,
+        model_mapping: modelMapping,
+        fallback_to_default_group_when_unavailable:
+          formData.value.fallback_to_default_group_when_unavailable,
       }
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
@@ -1745,7 +1895,13 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        {
+          fast_mode_policy: formData.value.fast_mode_policy,
+          model_mapping: modelMapping,
+          fallback_to_default_group_when_unavailable:
+            formData.value.fallback_to_default_group_when_unavailable
+        }
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1792,6 +1948,9 @@ const closeModals = () => {
     name: '',
     group_id: null,
     status: 'active',
+    fast_mode_policy: 'follow_request',
+    fallback_to_default_group_when_unavailable: false,
+    model_mapping_rows: [],
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: false,
