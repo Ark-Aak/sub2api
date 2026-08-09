@@ -26,13 +26,17 @@ func TestNormalizeInboundEndpoint(t *testing.T) {
 		{"/v1/chat/completions", EndpointChatCompletions},
 		{"/v1/embeddings", EndpointEmbeddings},
 		{"/v1/alpha/search", EndpointAlphaSearch},
+		{"/v1/live", EndpointLive},
 		{"/v1/responses", EndpointResponses},
 		{"/v1/responses/compact", EndpointResponsesCompact},
 		{"/v1/responses/compact/detail", EndpointResponsesCompact},
 		{"/v1/images/generations", EndpointImagesGenerations},
 		{"/v1/images/edits", EndpointImagesEdits},
 		{"/v1/images/tasks/imgtask_123", EndpointImageTasks},
+		{"/v1/images/batches", EndpointImagesBatches},
 		{"/v1/videos/generations", EndpointVideosGenerations},
+		{"/v1/videos/edits", EndpointVideosEdits},
+		{"/v1/videos/extensions", EndpointVideosExtensions},
 		{"/v1/videos/req_123", EndpointVideos},
 		{"/v1beta/models", EndpointGeminiModels},
 
@@ -281,6 +285,48 @@ func TestInboundEndpointMiddleware(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, EndpointMessages, captured)
+}
+
+func TestInboundEndpointMiddlewareStoresChannelModelEndpoint(t *testing.T) {
+	tests := []struct {
+		path string
+		want service.ChannelModelEndpoint
+	}{
+		{EndpointMessages, service.ChannelModelEndpointAnthropicMessages},
+		{EndpointResponsesCompact, service.ChannelModelEndpointOpenAIResponses},
+		{EndpointChatCompletions, service.ChannelModelEndpointOpenAIChatCompletions},
+		{EndpointEmbeddings, service.ChannelModelEndpointOpenAIEmbeddings},
+		{EndpointAlphaSearch, service.ChannelModelEndpointOpenAIAlphaSearch},
+		{EndpointLive, service.ChannelModelEndpointOpenAILive},
+		{EndpointImagesGenerations, service.ChannelModelEndpointOpenAIImagesGenerations},
+		{EndpointImagesEdits, service.ChannelModelEndpointOpenAIImagesEdits},
+		{EndpointImagesBatches, service.ChannelModelEndpointOpenAIImagesBatches},
+		{EndpointVideosGenerations, service.ChannelModelEndpointOpenAIVideosGenerations},
+		{EndpointVideosEdits, service.ChannelModelEndpointOpenAIVideosEdits},
+		{EndpointVideosExtensions, service.ChannelModelEndpointOpenAIVideosExtensions},
+		{"/v1beta/models/gemini-2.5-pro:generateContent", service.ChannelModelEndpointGeminiGenerateContent},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := gin.New()
+			router.Use(InboundEndpointMiddleware())
+			var captured service.ChannelModelEndpoint
+			var capturedOK bool
+			router.POST("/*path", func(c *gin.Context) {
+				captured, capturedOK = service.ChannelModelEndpointFromContext(c.Request.Context())
+				c.Status(http.StatusOK)
+			})
+
+			req := httptest.NewRequest(http.MethodPost, tt.path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.True(t, capturedOK)
+			require.Equal(t, tt.want, captured)
+		})
+	}
 }
 
 func TestGetInboundEndpoint_FallbackWithoutMiddleware(t *testing.T) {

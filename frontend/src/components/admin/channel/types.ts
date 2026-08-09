@@ -1,4 +1,4 @@
-import type { BillingMode, PricingInterval } from '@/api/admin/channels'
+import type { BillingMode, ChannelModelEndpoint, PricingInterval } from '@/api/admin/channels'
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
 
@@ -16,6 +16,7 @@ export interface IntervalFormEntry {
 
 export interface PricingFormEntry {
   models: string[]
+  allowed_endpoints: ChannelModelEndpoint[]
   billing_mode: BillingMode
   fast_mode_multiplier: number | string | null
   input_price: number | string | null

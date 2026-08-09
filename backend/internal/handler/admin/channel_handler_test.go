@@ -43,9 +43,13 @@ func TestChannelToResponse_FullChannel(t *testing.T) {
 		GroupIDs:           []int64{1, 2, 3},
 		ModelPricing: []service.ChannelModelPricing{
 			{
-				ID:              10,
-				Platform:        "openai",
-				Models:          []string{"gpt-4"},
+				ID:       10,
+				Platform: "openai",
+				Models:   []string{"gpt-4"},
+				AllowedEndpoints: []service.ChannelModelEndpoint{
+					service.ChannelModelEndpointOpenAIResponses,
+					service.ChannelModelEndpointOpenAIChatCompletions,
+				},
 				BillingMode:     service.BillingModeToken,
 				InputPrice:      float64Ptr(0.01),
 				OutputPrice:     float64Ptr(0.03),
@@ -81,6 +85,10 @@ func TestChannelToResponse_FullChannel(t *testing.T) {
 	require.Equal(t, int64(10), p.ID)
 	require.Equal(t, "openai", p.Platform)
 	require.Equal(t, []string{"gpt-4"}, p.Models)
+	require.Equal(t, []service.ChannelModelEndpoint{
+		service.ChannelModelEndpointOpenAIResponses,
+		service.ChannelModelEndpointOpenAIChatCompletions,
+	}, p.AllowedEndpoints)
 	require.Equal(t, "token", p.BillingMode)
 	require.Equal(t, float64Ptr(0.01), p.InputPrice)
 	require.Equal(t, float64Ptr(0.03), p.OutputPrice)
@@ -320,8 +328,11 @@ func TestPricingRequestToService_Defaults(t *testing.T) {
 func TestPricingRequestToService_WithAllFields(t *testing.T) {
 	reqs := []channelModelPricingRequest{
 		{
-			Platform:         "openai",
-			Models:           []string{"gpt-4", "gpt-4o"},
+			Platform: "openai",
+			Models:   []string{"gpt-4", "gpt-4o"},
+			AllowedEndpoints: []service.ChannelModelEndpoint{
+				service.ChannelModelEndpointOpenAIResponses,
+			},
 			BillingMode:      "per_request",
 			InputPrice:       float64Ptr(0.01),
 			OutputPrice:      float64Ptr(0.03),
@@ -337,6 +348,7 @@ func TestPricingRequestToService_WithAllFields(t *testing.T) {
 	r := result[0]
 	require.Equal(t, "openai", r.Platform)
 	require.Equal(t, []string{"gpt-4", "gpt-4o"}, r.Models)
+	require.Equal(t, []service.ChannelModelEndpoint{service.ChannelModelEndpointOpenAIResponses}, r.AllowedEndpoints)
 	require.Equal(t, service.BillingModePerRequest, r.BillingMode)
 	require.Equal(t, float64Ptr(0.01), r.InputPrice)
 	require.Equal(t, float64Ptr(0.03), r.OutputPrice)

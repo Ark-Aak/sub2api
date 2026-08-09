@@ -593,7 +593,7 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	if billingModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, *groupID, billingModel)
+	return s.channelService.CheckModelEndpointAccess(ctx, *groupID, billingModel) != ChannelModelAccessAllowed
 }
 
 func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string, requireCompact bool) bool {
@@ -604,7 +604,7 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 	if upstreamModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+	return s.channelService.CheckModelEndpointAccess(ctx, groupID, upstreamModel) != ChannelModelAccessAllowed
 }
 
 func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Context, groupID *int64) bool {
@@ -616,7 +616,7 @@ func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.
 		slog.Warn("failed to check openai channel upstream restriction", "group_id", *groupID, "error", err)
 		return false
 	}
-	if ch == nil || !ch.RestrictModels {
+	if ch == nil || (!ch.RestrictModels && !ch.HasEndpointRestrictions()) {
 		return false
 	}
 	return ch.BillingModelSource == BillingModelSourceUpstream

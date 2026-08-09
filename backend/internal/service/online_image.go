@@ -37,6 +37,7 @@ func NewOnlineImageService(apiKeyService *APIKeyService, gatewayService *Gateway
 }
 
 func (s *OnlineImageService) ListModels(ctx context.Context, userID int64) ([]OnlineImageModel, error) {
+	ctx = WithChannelModelEndpoint(ctx, ChannelModelEndpointOpenAIImagesGenerations)
 	groups, err := s.apiKeyService.GetAvailableGroups(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -69,7 +70,7 @@ func (s *OnlineImageService) ListModels(ctx context.Context, userID int64) ([]On
 			if model == "" || !onlineImageModelMatchesPlatform(model, group.Platform) {
 				continue
 			}
-			if s.channelService != nil && s.channelService.IsModelRestricted(ctx, group.ID, model) {
+			if s.channelService != nil && s.channelService.CheckModelEndpointAccess(ctx, group.ID, model) != ChannelModelAccessAllowed {
 				continue
 			}
 			key := strings.ToLower(model)

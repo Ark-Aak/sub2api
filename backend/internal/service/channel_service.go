@@ -638,6 +638,9 @@ func RemovePreviousResponseIDFromBody(body []byte) []byte {
 // validateChannelConfig 校验渠道的定价和映射配置（冲突检测 + 区间校验 + 计费模式校验）。
 // Create 和 Update 共用此函数，避免重复。
 func validateChannelConfig(pricing []ChannelModelPricing, mapping map[string]map[string]string) error {
+	if err := normalizeChannelModelEndpointRestrictions(pricing); err != nil {
+		return err
+	}
 	if err := validatePricingEntries(pricing); err != nil {
 		return err
 	}
@@ -746,6 +749,12 @@ func checkPricesNotNegative(p ChannelModelPricing) error {
 
 func validateAccountStatsPricingEntries(pricing []ChannelModelPricing) error {
 	for _, p := range pricing {
+		if len(p.AllowedEndpoints) > 0 {
+			return infraerrors.BadRequest(
+				"ACCOUNT_STATS_ENDPOINT_RESTRICTIONS_UNSUPPORTED",
+				"allowed_endpoints is only supported for channel model pricing",
+			)
+		}
 		if p.FastModeMultiplier != nil {
 			return infraerrors.BadRequest(
 				"ACCOUNT_STATS_FAST_MODE_MULTIPLIER_UNSUPPORTED",
@@ -754,6 +763,17 @@ func validateAccountStatsPricingEntries(pricing []ChannelModelPricing) error {
 		}
 	}
 	return validatePricingEntries(pricing)
+}
+
+func normalizeChannelModelEndpointRestrictions(pricing []ChannelModelPricing) error {
+	for i := range pricing {
+		normalized, err := NormalizeChannelModelEndpoints(pricing[i].AllowedEndpoints)
+		if err != nil {
+			return err
+		}
+		pricing[i].AllowedEndpoints = normalized
+	}
+	return nil
 }
 
 func checkIntervalsHavePrices(p ChannelModelPricing) error {

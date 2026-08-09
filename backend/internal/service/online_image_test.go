@@ -79,6 +79,42 @@ func TestOnlineImageListModelsReturnsOnlyBindableEnabledImageModels(t *testing.T
 	require.False(t, containsOnlineImageGroup(models, 3))
 }
 
+func TestOnlineImageListModelsAppliesGenerationEndpointRestriction(t *testing.T) {
+	groups := []Group{{
+		ID:                   1,
+		Name:                 "OpenAI",
+		Platform:             PlatformOpenAI,
+		Status:               StatusActive,
+		SubscriptionType:     SubscriptionTypeStandard,
+		AllowImageGeneration: true,
+	}}
+	accounts := map[int64][]Account{
+		1: {{ID: 101, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true}},
+	}
+	apiKeys := &APIKeyService{
+		userRepo:  &onlineImageUserRepoStub{user: &User{ID: 9, Status: StatusActive}},
+		groupRepo: &onlineImageGroupRepoStub{groups: groups},
+	}
+	gateway := &GatewayService{accountRepo: &onlineImageAccountRepoStub{byGroup: accounts}}
+	channelSvc := newTestChannelService(makeStandardRepo(Channel{
+		ID:                 1,
+		Status:             StatusActive,
+		GroupIDs:           []int64{1},
+		RestrictModels:     false,
+		BillingModelSource: BillingModelSourceRequested,
+		ModelPricing: []ChannelModelPricing{{
+			Platform:         PlatformOpenAI,
+			Models:           []string{"gpt-image-2"},
+			AllowedEndpoints: []ChannelModelEndpoint{ChannelModelEndpointOpenAIImagesEdits},
+		}},
+	}, map[int64]string{1: PlatformOpenAI}))
+	svc := NewOnlineImageService(apiKeys, gateway, channelSvc)
+
+	models, err := svc.ListModels(context.Background(), 9)
+	require.NoError(t, err)
+	require.False(t, containsOnlineImageModel(models, 1, "gpt-image-2"))
+}
+
 func TestOnlineImageModelPatternExpansionDoesNotExposeChatOrVideoModels(t *testing.T) {
 	expanded := expandOnlineImageModelPatterns([]string{"gpt-*"}, onlineImageDefaultModels(PlatformOpenAI))
 	openAIImages := make([]string, 0, len(expanded))

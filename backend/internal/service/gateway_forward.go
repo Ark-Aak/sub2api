@@ -918,7 +918,7 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	if billingModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, *groupID, billingModel)
+	return s.channelService.CheckModelEndpointAccess(ctx, *groupID, billingModel) != ChannelModelAccessAllowed
 }
 
 // billingModelForRestriction 根据计费基准确定限制检查使用的模型。
@@ -937,7 +937,7 @@ func billingModelForRestriction(source, requestedModel, channelMappedModel strin
 }
 
 // isUpstreamModelRestrictedByChannel 检查账号映射后的上游模型是否受渠道定价限制。
-// 仅在 BillingModelSource="upstream" 且 RestrictModels=true 时由调度循环调用。
+// BillingModelSource="upstream" 且存在模型或接口限制时由调度循环调用。
 func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string) bool {
 	if s.channelService == nil {
 		return false
@@ -946,7 +946,7 @@ func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context,
 	if upstreamModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+	return s.channelService.CheckModelEndpointAccess(ctx, groupID, upstreamModel) != ChannelModelAccessAllowed
 }
 
 // resolveAccountUpstreamModel 确定账号将请求模型映射为什么上游模型。
@@ -967,7 +967,7 @@ func (s *GatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Contex
 		slog.Warn("failed to check channel upstream restriction", "group_id", *groupID, "error", err)
 		return false
 	}
-	if ch == nil || !ch.RestrictModels {
+	if ch == nil || (!ch.RestrictModels && !ch.HasEndpointRestrictions()) {
 		return false
 	}
 	return ch.BillingModelSource == BillingModelSourceUpstream

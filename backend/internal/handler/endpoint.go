@@ -19,11 +19,13 @@ const (
 	EndpointChatCompletions   = "/v1/chat/completions"
 	EndpointEmbeddings        = "/v1/embeddings"
 	EndpointAlphaSearch       = "/v1/alpha/search"
+	EndpointLive              = "/v1/live"
 	EndpointResponses         = "/v1/responses"
 	EndpointResponsesCompact  = "/v1/responses/compact"
 	EndpointImagesGenerations = "/v1/images/generations"
 	EndpointImagesEdits       = "/v1/images/edits"
 	EndpointImageTasks        = "/v1/images/tasks"
+	EndpointImagesBatches     = "/v1/images/batches"
 	EndpointVideosGenerations = "/v1/videos/generations"
 	EndpointVideosEdits       = "/v1/videos/edits"
 	EndpointVideosExtensions  = "/v1/videos/extensions"
@@ -84,6 +86,8 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointEmbeddings
 	case strings.Contains(path, EndpointAlphaSearch) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/alpha/search") || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/backend-api/codex/alpha/search"):
 		return EndpointAlphaSearch
+	case strings.Contains(path, EndpointLive) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/backend-api/codex/realtime/calls"):
+		return EndpointLive
 	case strings.Contains(path, EndpointChatCompletions):
 		return EndpointChatCompletions
 	case strings.Contains(path, EndpointMessages):
@@ -94,6 +98,8 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointImagesEdits
 	case strings.Contains(path, EndpointImageTasks) || strings.Contains(path, "/images/tasks/"):
 		return EndpointImageTasks
+	case strings.Contains(path, EndpointImagesBatches) || strings.Contains(path, "/images/batches"):
+		return EndpointImagesBatches
 	case strings.Contains(path, EndpointVideosGenerations) || strings.Contains(path, "/videos/generations"):
 		return EndpointVideosGenerations
 	case strings.Contains(path, EndpointVideosEdits) || strings.Contains(path, "/videos/edits"):
@@ -266,8 +272,48 @@ func InboundEndpointMiddleware() gin.HandlerFunc {
 		if path == "" {
 			path = c.FullPath()
 		}
-		c.Set(ctxKeyInboundEndpoint, NormalizeInboundEndpoint(path))
+		inbound := NormalizeInboundEndpoint(path)
+		c.Set(ctxKeyInboundEndpoint, inbound)
+		if c.Request != nil {
+			endpoint := channelModelEndpointForInbound(inbound)
+			if endpoint.IsValid() {
+				c.Request = c.Request.WithContext(service.WithChannelModelEndpoint(c.Request.Context(), endpoint))
+			}
+		}
 		c.Next()
+	}
+}
+
+func channelModelEndpointForInbound(inbound string) service.ChannelModelEndpoint {
+	switch inbound {
+	case EndpointMessages:
+		return service.ChannelModelEndpointAnthropicMessages
+	case EndpointResponses, EndpointResponsesCompact:
+		return service.ChannelModelEndpointOpenAIResponses
+	case EndpointChatCompletions:
+		return service.ChannelModelEndpointOpenAIChatCompletions
+	case EndpointEmbeddings:
+		return service.ChannelModelEndpointOpenAIEmbeddings
+	case EndpointAlphaSearch:
+		return service.ChannelModelEndpointOpenAIAlphaSearch
+	case EndpointLive:
+		return service.ChannelModelEndpointOpenAILive
+	case EndpointImagesGenerations:
+		return service.ChannelModelEndpointOpenAIImagesGenerations
+	case EndpointImagesEdits:
+		return service.ChannelModelEndpointOpenAIImagesEdits
+	case EndpointImagesBatches:
+		return service.ChannelModelEndpointOpenAIImagesBatches
+	case EndpointVideosGenerations:
+		return service.ChannelModelEndpointOpenAIVideosGenerations
+	case EndpointVideosEdits:
+		return service.ChannelModelEndpointOpenAIVideosEdits
+	case EndpointVideosExtensions:
+		return service.ChannelModelEndpointOpenAIVideosExtensions
+	case EndpointGeminiModels:
+		return service.ChannelModelEndpointGeminiGenerateContent
+	default:
+		return ""
 	}
 }
 

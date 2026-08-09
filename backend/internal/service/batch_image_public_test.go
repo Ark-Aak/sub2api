@@ -164,6 +164,40 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Empty(t, gemini.submits)
 	})
 
+	t.Run("channel endpoint restriction rejects batch before provider submit", func(t *testing.T) {
+		svc, repo, queue, gemini, _ := newTestBatchImagePublicService(true)
+		groupID := int64(7)
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {
+				ID:                           groupID,
+				Platform:                     PlatformGemini,
+				RateMultiplier:               1,
+				AllowImageGeneration:         true,
+				AllowBatchImageGeneration:    true,
+				BatchImageDiscountMultiplier: 0.5,
+				BatchImageHoldMultiplier:     0.6,
+			},
+		}}
+		svc.ChannelService = newTestChannelService(makeStandardRepo(Channel{
+			ID:                 1,
+			Status:             StatusActive,
+			GroupIDs:           []int64{groupID},
+			RestrictModels:     false,
+			BillingModelSource: BillingModelSourceRequested,
+			ModelPricing: []ChannelModelPricing{{
+				Platform:         PlatformGemini,
+				Models:           []string{"gemini-2.5-flash-image"},
+				AllowedEndpoints: []ChannelModelEndpoint{ChannelModelEndpointOpenAIImagesGenerations},
+			}},
+		}, map[int64]string{groupID: PlatformGemini}))
+
+		_, err := svc.Submit(ctx, BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}, validBatchImageSubmitRequest(), "")
+		require.ErrorIs(t, err, ErrBatchImageModelEndpointNotAllowed)
+		require.Empty(t, repo.jobs)
+		require.Empty(t, queue.enqueued)
+		require.Empty(t, gemini.submits)
+	})
+
 	t.Run("group pricing load failure rejects before provider submit", func(t *testing.T) {
 		svc, repo, queue, gemini, _ := newTestBatchImagePublicService(true)
 		groupID := int64(404)

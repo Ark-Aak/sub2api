@@ -9,9 +9,23 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMarshalAllowedEndpointsAlwaysProducesArray(t *testing.T) {
+	nilJSON, err := marshalAllowedEndpoints(nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `[]`, string(nilJSON))
+
+	configuredJSON, err := marshalAllowedEndpoints([]service.ChannelModelEndpoint{
+		service.ChannelModelEndpointOpenAIResponses,
+		service.ChannelModelEndpointOpenAIImagesGenerations,
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `["openai_responses","openai_images_generations"]`, string(configuredJSON))
+}
 
 // --- marshalModelMapping ---
 

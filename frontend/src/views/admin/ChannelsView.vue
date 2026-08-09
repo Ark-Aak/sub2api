@@ -448,6 +448,7 @@
                   :entry="entry"
                   :platform="section.platform"
                   :allow-fast-mode="section.platform === 'openai'"
+                  allow-endpoint-restrictions
                   @update="updatePricingEntry(sIdx, idx, $event)"
                   @remove="removePricingEntry(sIdx, idx)"
                 />
@@ -851,6 +852,7 @@ function toggleGroupInSection(sectionIdx: number, groupId: number) {
 function addPricingEntry(sectionIdx: number) {
   form.platforms[sectionIdx].model_pricing.push({
     models: [],
+    allowed_endpoints: [],
     billing_mode: 'token',
     fast_mode_multiplier: null,
     input_price: null,
@@ -885,6 +887,7 @@ async function syncLatestModels(sectionIdx: number) {
     // Add new models as a single new pricing entry (user fills in prices)
     form.platforms[sectionIdx].model_pricing.push({
       models: newModels,
+      allowed_endpoints: [],
       billing_mode: 'token',
       fast_mode_multiplier: null,
       input_price: null,
@@ -951,6 +954,7 @@ function addAccountStatsRule(sectionIdx: number) {
 function addRulePricingEntry(sectionIdx: number, ruleIndex: number) {
   form.platforms[sectionIdx].account_stats_pricing_rules[ruleIndex].pricing.push({
     models: [],
+    allowed_endpoints: [],
     billing_mode: 'token',
     fast_mode_multiplier: null,
     input_price: null,
@@ -1068,6 +1072,7 @@ function accountStatsRulesToAPI(): AccountStatsPricingRule[] {
           .map(p => ({
             platform: section.platform,
             models: p.models,
+            allowed_endpoints: [],
             billing_mode: p.billing_mode,
             fast_mode_multiplier: null,
             input_price: mTokToPerToken(p.input_price),
@@ -1110,6 +1115,7 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
       model_pricing.push({
         platform: section.platform,
         models: entry.models,
+        allowed_endpoints: [...entry.allowed_endpoints],
         billing_mode: entry.billing_mode,
         fast_mode_multiplier: toNullableNumber(entry.fast_mode_multiplier),
         input_price: mTokToPerToken(entry.input_price),
@@ -1208,6 +1214,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
       .filter(p => (p.platform || 'anthropic') === platform)
       .map(p => ({
         models: p.models || [],
+        allowed_endpoints: [...(p.allowed_endpoints || [])],
         billing_mode: p.billing_mode,
         fast_mode_multiplier: p.fast_mode_multiplier,
         input_price: perTokenToMTok(p.input_price),
@@ -1398,6 +1405,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
       account_ids: [...(apiRule.account_ids || [])],
       pricing: (apiRule.pricing || []).map(p => ({
         models: [...(p.models || [])],
+        allowed_endpoints: [],
         billing_mode: p.billing_mode,
         fast_mode_multiplier: null,
         input_price: perTokenToMTok(p.input_price),

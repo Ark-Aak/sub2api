@@ -44,6 +44,12 @@
         >
           {{ billingModeLabel }}
         </span>
+        <span
+          v-if="props.allowEndpointRestrictions && entry.allowed_endpoints.length > 0"
+          class="flex-shrink-0 rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+        >
+          {{ t('admin.channels.form.endpointRestrictions.selected', { count: entry.allowed_endpoints.length }) }}
+        </span>
       </div>
 
       <!-- Expanded: show the label "Pricing Entry" or similar -->
@@ -93,6 +99,12 @@
             />
           </div>
         </div>
+
+        <EndpointRestrictionSelector
+          v-if="props.allowEndpointRestrictions"
+          :model-value="entry.allowed_endpoints"
+          @update:model-value="emit('update', { ...entry, allowed_endpoints: $event })"
+        />
 
         <!-- Token mode -->
         <div v-if="entry.billing_mode === 'token'">
@@ -258,6 +270,7 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import IntervalRow from './IntervalRow.vue'
 import ModelTagInput from './ModelTagInput.vue'
+import EndpointRestrictionSelector from './EndpointRestrictionSelector.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
 import { perTokenToMTok, getPlatformTagClass } from './types'
 import type { BillingMode } from '@/api/admin/channels'
@@ -269,8 +282,10 @@ const props = withDefaults(defineProps<{
   entry: PricingFormEntry
   platform?: string
   allowFastMode?: boolean
+  allowEndpointRestrictions?: boolean
 }>(), {
-  allowFastMode: false
+  allowFastMode: false,
+  allowEndpointRestrictions: false
 })
 
 const emit = defineEmits<{

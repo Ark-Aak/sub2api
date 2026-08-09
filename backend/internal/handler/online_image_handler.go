@@ -154,6 +154,10 @@ func (h *OnlineImageHandler) prepare(c *gin.Context, userID int64, requireBalanc
 		response.InternalError(c, "online image gateway is unavailable")
 		return nil, false
 	}
+	c.Request = c.Request.WithContext(service.WithChannelModelEndpoint(
+		c.Request.Context(),
+		service.ChannelModelEndpointOpenAIImagesGenerations,
+	))
 	body, err := readOnlineImageRequestBody(c)
 	if err != nil {
 		if maxErr, ok := extractMaxBytesError(err); ok {

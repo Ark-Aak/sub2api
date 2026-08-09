@@ -216,6 +216,31 @@ func TestCheckChannelPricingRestriction_RestrictModelsDisabled(t *testing.T) {
 		"RestrictModels=false → always allowed")
 }
 
+func TestCheckChannelPricingRestriction_EndpointRestrictionAppliesWhenModelRestrictionDisabled(t *testing.T) {
+	t.Parallel()
+	ch := Channel{
+		ID:                 1,
+		Status:             StatusActive,
+		GroupIDs:           []int64{10},
+		RestrictModels:     false,
+		BillingModelSource: BillingModelSourceRequested,
+		ModelPricing: []ChannelModelPricing{{
+			Platform:         PlatformAnthropic,
+			Models:           []string{"claude-sonnet-4-6"},
+			AllowedEndpoints: []ChannelModelEndpoint{ChannelModelEndpointAnthropicMessages},
+		}},
+	}
+	svc := &GatewayService{channelService: newTestChannelService(makeStandardRepo(ch, map[int64]string{10: PlatformAnthropic}))}
+	groupID := int64(10)
+
+	messagesCtx := WithChannelModelEndpoint(context.Background(), ChannelModelEndpointAnthropicMessages)
+	chatCtx := WithChannelModelEndpoint(context.Background(), ChannelModelEndpointOpenAIChatCompletions)
+	require.False(t, svc.checkChannelPricingRestriction(messagesCtx, &groupID, "claude-sonnet-4-6"))
+	require.True(t, svc.checkChannelPricingRestriction(chatCtx, &groupID, "claude-sonnet-4-6"))
+	require.True(t, svc.checkChannelPricingRestriction(context.Background(), &groupID, "claude-sonnet-4-6"), "restricted models fail closed without endpoint context")
+	require.False(t, svc.checkChannelPricingRestriction(chatCtx, &groupID, "unpriced-model"), "unpriced models remain available when restrict_models is disabled")
+}
+
 func TestCheckChannelPricingRestriction_NoChannel(t *testing.T) {
 	t.Parallel()
 	// 分组没有关联渠道

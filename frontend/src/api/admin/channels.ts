@@ -8,6 +8,37 @@ import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants
 
 export type { BillingMode } from '@/constants/channel'
 
+export type ChannelModelEndpoint =
+  | 'anthropic_messages'
+  | 'openai_responses'
+  | 'openai_chat_completions'
+  | 'openai_embeddings'
+  | 'openai_alpha_search'
+  | 'openai_live'
+  | 'openai_images_generations'
+  | 'openai_images_edits'
+  | 'openai_images_batches'
+  | 'openai_videos_generations'
+  | 'openai_videos_edits'
+  | 'openai_videos_extensions'
+  | 'gemini_generate_content'
+
+export const channelModelEndpoints: ChannelModelEndpoint[] = [
+  'anthropic_messages',
+  'openai_responses',
+  'openai_chat_completions',
+  'openai_embeddings',
+  'openai_alpha_search',
+  'openai_live',
+  'openai_images_generations',
+  'openai_images_edits',
+  'openai_images_batches',
+  'openai_videos_generations',
+  'openai_videos_edits',
+  'openai_videos_extensions',
+  'gemini_generate_content'
+]
+
 export interface PricingInterval {
   id?: number
   min_tokens: number
@@ -25,6 +56,7 @@ export interface ChannelModelPricing {
   id?: number
   platform: string
   models: string[]
+  allowed_endpoints: ChannelModelEndpoint[]
   billing_mode: BillingMode
   fast_mode_multiplier: number | null
   input_price: number | null

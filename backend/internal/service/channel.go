@@ -85,18 +85,19 @@ type AccountStatsPricingRule struct {
 type ChannelModelPricing struct {
 	ID                 int64
 	ChannelID          int64
-	Platform           string            // 所属平台（anthropic/openai/gemini/...）
-	Models             []string          // 绑定的模型列表
-	BillingMode        BillingMode       // 计费模式
-	FastModeMultiplier *float64          // OpenAI Fast 模式收费倍率；nil 表示沿用模型默认定价
-	InputPrice         *float64          // 每 token 输入价格（USD）— 向后兼容 flat 定价
-	OutputPrice        *float64          // 每 token 输出价格（USD）
-	CacheWritePrice    *float64          // 缓存写入价格
-	CacheReadPrice     *float64          // 缓存读取价格
-	ImageInputPrice    *float64          // 图片输入 token 价格（如 gpt-image-2 图片编辑）；未配置时回退文本输入价
-	ImageOutputPrice   *float64          // 图片输出价格（向后兼容）
-	PerRequestPrice    *float64          // 默认按次计费价格（USD）
-	Intervals          []PricingInterval // 区间定价列表
+	Platform           string                 // 所属平台（anthropic/openai/gemini/...）
+	Models             []string               // 绑定的模型列表
+	AllowedEndpoints   []ChannelModelEndpoint // 允许使用此模型的接口；空列表表示全部接口
+	BillingMode        BillingMode            // 计费模式
+	FastModeMultiplier *float64               // OpenAI Fast 模式收费倍率；nil 表示沿用模型默认定价
+	InputPrice         *float64               // 每 token 输入价格（USD）— 向后兼容 flat 定价
+	OutputPrice        *float64               // 每 token 输出价格（USD）
+	CacheWritePrice    *float64               // 缓存写入价格
+	CacheReadPrice     *float64               // 缓存读取价格
+	ImageInputPrice    *float64               // 图片输入 token 价格（如 gpt-image-2 图片编辑）；未配置时回退文本输入价
+	ImageOutputPrice   *float64               // 图片输出价格（向后兼容）
+	PerRequestPrice    *float64               // 默认按次计费价格（USD）
+	Intervals          []PricingInterval      // 区间定价列表
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
@@ -187,6 +188,10 @@ func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))
 		copy(cp.Models, p.Models)
+	}
+	if p.AllowedEndpoints != nil {
+		cp.AllowedEndpoints = make([]ChannelModelEndpoint, len(p.AllowedEndpoints))
+		copy(cp.AllowedEndpoints, p.AllowedEndpoints)
 	}
 	if p.Intervals != nil {
 		cp.Intervals = make([]PricingInterval, len(p.Intervals))

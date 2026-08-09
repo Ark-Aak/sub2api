@@ -57,18 +57,19 @@ type updateChannelRequest struct {
 }
 
 type channelModelPricingRequest struct {
-	Platform           string                   `json:"platform" binding:"omitempty,max=50"`
-	Models             []string                 `json:"models" binding:"required,min=1,max=100"`
-	BillingMode        string                   `json:"billing_mode" binding:"omitempty,oneof=token per_request image"`
-	FastModeMultiplier *float64                 `json:"fast_mode_multiplier" binding:"omitempty,min=0"`
-	InputPrice         *float64                 `json:"input_price" binding:"omitempty,min=0"`
-	OutputPrice        *float64                 `json:"output_price" binding:"omitempty,min=0"`
-	CacheWritePrice    *float64                 `json:"cache_write_price" binding:"omitempty,min=0"`
-	CacheReadPrice     *float64                 `json:"cache_read_price" binding:"omitempty,min=0"`
-	ImageInputPrice    *float64                 `json:"image_input_price" binding:"omitempty,min=0"`
-	ImageOutputPrice   *float64                 `json:"image_output_price" binding:"omitempty,min=0"`
-	PerRequestPrice    *float64                 `json:"per_request_price" binding:"omitempty,min=0"`
-	Intervals          []pricingIntervalRequest `json:"intervals"`
+	Platform           string                         `json:"platform" binding:"omitempty,max=50"`
+	Models             []string                       `json:"models" binding:"required,min=1,max=100"`
+	AllowedEndpoints   []service.ChannelModelEndpoint `json:"allowed_endpoints"`
+	BillingMode        string                         `json:"billing_mode" binding:"omitempty,oneof=token per_request image"`
+	FastModeMultiplier *float64                       `json:"fast_mode_multiplier" binding:"omitempty,min=0"`
+	InputPrice         *float64                       `json:"input_price" binding:"omitempty,min=0"`
+	OutputPrice        *float64                       `json:"output_price" binding:"omitempty,min=0"`
+	CacheWritePrice    *float64                       `json:"cache_write_price" binding:"omitempty,min=0"`
+	CacheReadPrice     *float64                       `json:"cache_read_price" binding:"omitempty,min=0"`
+	ImageInputPrice    *float64                       `json:"image_input_price" binding:"omitempty,min=0"`
+	ImageOutputPrice   *float64                       `json:"image_output_price" binding:"omitempty,min=0"`
+	PerRequestPrice    *float64                       `json:"per_request_price" binding:"omitempty,min=0"`
+	Intervals          []pricingIntervalRequest       `json:"intervals"`
 }
 
 type pricingIntervalRequest struct {
@@ -109,19 +110,20 @@ type channelResponse struct {
 }
 
 type channelModelPricingResponse struct {
-	ID                 int64                     `json:"id"`
-	Platform           string                    `json:"platform"`
-	Models             []string                  `json:"models"`
-	BillingMode        string                    `json:"billing_mode"`
-	FastModeMultiplier *float64                  `json:"fast_mode_multiplier"`
-	InputPrice         *float64                  `json:"input_price"`
-	OutputPrice        *float64                  `json:"output_price"`
-	CacheWritePrice    *float64                  `json:"cache_write_price"`
-	CacheReadPrice     *float64                  `json:"cache_read_price"`
-	ImageInputPrice    *float64                  `json:"image_input_price"`
-	ImageOutputPrice   *float64                  `json:"image_output_price"`
-	PerRequestPrice    *float64                  `json:"per_request_price"`
-	Intervals          []pricingIntervalResponse `json:"intervals"`
+	ID                 int64                          `json:"id"`
+	Platform           string                         `json:"platform"`
+	Models             []string                       `json:"models"`
+	AllowedEndpoints   []service.ChannelModelEndpoint `json:"allowed_endpoints"`
+	BillingMode        string                         `json:"billing_mode"`
+	FastModeMultiplier *float64                       `json:"fast_mode_multiplier"`
+	InputPrice         *float64                       `json:"input_price"`
+	OutputPrice        *float64                       `json:"output_price"`
+	CacheWritePrice    *float64                       `json:"cache_write_price"`
+	CacheReadPrice     *float64                       `json:"cache_read_price"`
+	ImageInputPrice    *float64                       `json:"image_input_price"`
+	ImageOutputPrice   *float64                       `json:"image_output_price"`
+	PerRequestPrice    *float64                       `json:"per_request_price"`
+	Intervals          []pricingIntervalResponse      `json:"intervals"`
 }
 
 type pricingIntervalResponse struct {
@@ -205,6 +207,10 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 	if models == nil {
 		models = []string{}
 	}
+	allowedEndpoints := p.AllowedEndpoints
+	if allowedEndpoints == nil {
+		allowedEndpoints = []service.ChannelModelEndpoint{}
+	}
 	billingMode := string(p.BillingMode)
 	if billingMode == "" {
 		billingMode = string(service.BillingModeToken)
@@ -221,6 +227,7 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 		ID:                 p.ID,
 		Platform:           platform,
 		Models:             models,
+		AllowedEndpoints:   allowedEndpoints,
 		BillingMode:        billingMode,
 		FastModeMultiplier: p.FastModeMultiplier,
 		InputPrice:         p.InputPrice,
@@ -274,6 +281,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest) []service.Channe
 		result = append(result, service.ChannelModelPricing{
 			Platform:           platform,
 			Models:             r.Models,
+			AllowedEndpoints:   r.AllowedEndpoints,
 			BillingMode:        billingMode,
 			FastModeMultiplier: r.FastModeMultiplier,
 			InputPrice:         r.InputPrice,

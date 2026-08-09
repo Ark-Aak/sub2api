@@ -91,6 +91,7 @@ type BatchImagePublicService struct {
 	Pricing           BatchImagePricingResolver
 	BillingRepo       UsageBillingRepository
 	AuthCache         APIKeyAuthCacheInvalidator
+	ChannelService    *ChannelService
 	Config            *config.Config
 }
 
@@ -182,7 +183,7 @@ type BatchImageItemsQuery struct {
 	Cursor string
 }
 
-func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config) *BatchImagePublicService {
+func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, channelService *ChannelService, cfg *config.Config) *BatchImagePublicService {
 	return &BatchImagePublicService{
 		Repo:              repo,
 		AccountRepo:       accountRepo,
@@ -193,11 +194,13 @@ func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRe
 		Pricing:           pricing,
 		BillingRepo:       billingRepo,
 		AuthCache:         authCache,
+		ChannelService:    channelService,
 		Config:            cfg,
 	}
 }
 
 func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOwner, req BatchImageSubmitRequest, idempotencyKey string) (*BatchImagePublicBatch, error) {
+	ctx = WithChannelModelEndpoint(ctx, ChannelModelEndpointOpenAIImagesBatches)
 	if !s.enabled() {
 		return nil, ErrBatchImageDisabled
 	}
@@ -209,6 +212,9 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	// 避免两个入口校验口径不一致留下防御纵深缺口。
 	if err := s.ensureGroupAllowsBatchImage(ctx, owner.GroupID); err != nil {
 		return nil, err
+	}
+	if s.batchImageChannelAccess(ctx, owner.GroupID, normalized.Model, nil) != ChannelModelAccessAllowed {
+		return nil, ErrBatchImageModelEndpointNotAllowed
 	}
 	requestHash := HashBatchImageSubmitRequest(normalized)
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
@@ -615,6 +621,7 @@ func (s *BatchImagePublicService) DeleteRecord(ctx context.Context, owner BatchI
 }
 
 func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchImageOwner) (*BatchImagePublicModelsResponse, error) {
+	ctx = WithChannelModelEndpoint(ctx, ChannelModelEndpointOpenAIImagesBatches)
 	if !s.enabled() {
 		return nil, ErrBatchImageDisabled
 	}
@@ -645,6 +652,9 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 					continue
 				}
 				if !account.IsModelSupported(model) {
+					continue
+				}
+				if s.batchImageChannelAccess(ctx, owner.GroupID, model, &account) != ChannelModelAccessAllowed {
 					continue
 				}
 				if modelsByProvider[providerName] == nil {
@@ -935,6 +945,7 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
 	providers := batchImageProviderSelectionOrder(requestedProvider)
+	blockedByChannel := false
 	for _, providerName := range providers {
 		provider, ok := s.ProviderRegistry.Get(providerName)
 		if !ok || provider == nil {
@@ -955,15 +966,40 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 			if !account.IsSchedulable() || !account.IsModelSupported(model) {
 				continue
 			}
+			if s.batchImageChannelAccess(ctx, owner.GroupID, model, &account) != ChannelModelAccessAllowed {
+				blockedByChannel = true
+				continue
+			}
 			if provider.SupportsAccount(&account) {
 				return provider, &account, nil
 			}
 		}
 	}
+	if blockedByChannel {
+		return nil, nil, ErrBatchImageModelEndpointNotAllowed
+	}
 	if requestedProvider != "" {
 		return nil, nil, ErrBatchImageNoAccountAvailable
 	}
 	return nil, nil, ErrBatchImageNoAccountAvailable
+}
+
+func (s *BatchImagePublicService) batchImageChannelAccess(ctx context.Context, groupID *int64, requestedModel string, account *Account) ChannelModelAccessDecision {
+	if s == nil || s.ChannelService == nil || groupID == nil || *groupID <= 0 {
+		return ChannelModelAccessAllowed
+	}
+	mapping := s.ChannelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
+	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
+	if mapping.BillingModelSource == BillingModelSourceUpstream {
+		if account == nil {
+			return ChannelModelAccessAllowed
+		}
+		billingModel = resolveAccountUpstreamModel(account, requestedModel)
+	}
+	if strings.TrimSpace(billingModel) == "" {
+		return ChannelModelAccessAllowed
+	}
+	return s.ChannelService.CheckModelEndpointAccess(ctx, *groupID, billingModel)
 }
 
 func (s *BatchImagePublicService) listCandidateAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
