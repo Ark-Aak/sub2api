@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -64,6 +65,15 @@ type SettingService struct {
 	// instance owns its own cache, no shared package-level state.
 	openAIQuotaAutoPauseSettingsCache atomic.Value // *cachedOpenAIQuotaAutoPauseSettings
 	openAIQuotaAutoPauseSettingsSF    singleflight.Group
+
+	// openAIAdmissionPolicyCache publishes immutable, detached policy snapshots.
+	// The policy is not connected to the scheduler until its runtime rollout is enabled.
+	openAIAdmissionPolicyCache atomic.Value // *cachedOpenAIAdmissionPolicySettings
+	openAIAdmissionPolicySF    singleflight.Group
+	// openAIAdmissionPolicyMu serializes cache-miss publication with writes. Without
+	// it, a DB read that started before Set could publish its stale result after the
+	// successful write and reactivate an older policy on this process for one TTL.
+	openAIAdmissionPolicyMu sync.Mutex
 }
 
 // DefaultPlatformQuotaSetting 单 platform 三档限额（nil = 沿用上层；0 = 显式禁用；>0 = 上限）

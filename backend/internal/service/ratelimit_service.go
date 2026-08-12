@@ -1923,6 +1923,10 @@ func (s *RateLimitService) HandleOpenAIImageRateLimit(ctx context.Context, accou
 	if account.Platform != PlatformOpenAI {
 		return false
 	}
+	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
+		slog.Info("openai_image_rate_limit_skipped_for_pool_mode", "account_id", account.ID, "status_code", statusCode)
+		return false
+	}
 	if !account.ShouldHandleErrorCode(statusCode) {
 		slog.Info("openai_image_rate_limit_skipped_by_error_code_policy", "account_id", account.ID, "status_code", statusCode)
 		return false

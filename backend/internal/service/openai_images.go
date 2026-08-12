@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -995,18 +996,31 @@ func cloneMultipartHeader(src textproto.MIMEHeader) textproto.MIMEHeader {
 }
 
 func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(resp *http.Response, c *gin.Context) (OpenAIUsage, int, []string, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	attemptCtx := openAIUpstreamResponseContext(resp)
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return OpenAIUsage{}, 0, nil, writeErr
+			}
+		}
 		return OpenAIUsage{}, 0, nil, err
 	}
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
 	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
 		if upstreamType := resp.Header.Get("Content-Type"); upstreamType != "" {
 			contentType = upstreamType
 		}
 	}
-	c.Data(resp.StatusCode, contentType, body)
+	if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	}); writeErr != nil {
+		return OpenAIUsage{}, 0, nil, writeErr
+	}
 
 	usage, _ := extractOpenAIUsageFromJSONBytes(body)
 	return usage, extractOpenAIImageCountFromJSONBytes(body), collectOpenAIResponseImageOutputSizesFromJSONBytes(body), nil
@@ -1017,6 +1031,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	c *gin.Context,
 	startTime time.Time,
 ) (OpenAIUsage, int, []string, *int, error) {
+	attemptCtx := openAIUpstreamResponseContext(resp)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
@@ -1040,64 +1055,112 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	fallbackLimit := resolveUpstreamResponseReadLimit(s.cfg)
 	seenSSEData := false
 	fallbackTooLarge := false
-	var sseData openAISSEDataAccumulator
+	var eventBuffer bytes.Buffer
+	var processErr error
 
-	processSSEData := func(dataBytes []byte) {
-		seenSSEData = true
-		fallbackBody.Reset()
-		fallbackBytes = 0
-		mergeOpenAIUsage(&usage, dataBytes)
-		imageCounter.AddSSEData(dataBytes)
+	writeEvent := func(event []byte, semantic bool, final bool) {
+		if len(event) == 0 || clientDisconnected || processErr != nil {
+			return
+		}
+		write := func() error {
+			_, writeErr := c.Writer.Write(event)
+			if writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+			return nil
+		}
+		var writeErr error
+		switch {
+		case semantic:
+			if firstTokenMs == nil {
+				ms := int(time.Since(startTime).Milliseconds())
+				firstTokenMs = &ms
+			}
+			writeErr = writeOpenAISemanticObservedGinOutput(attemptCtx, c, time.Since(startTime), write)
+		case final:
+			writeErr = writeOpenAIFinalObservedGinOutput(attemptCtx, c, write)
+		default:
+			writeErr = write()
+		}
+		if writeErr != nil {
+			if isOpenAIOutputDeliveryGateRejection(writeErr) {
+				processErr = writeErr
+				return
+			}
+			clientDisconnected = true
+			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream client disconnected, continue draining upstream for billing")
+			return
+		}
+		lastDownstreamWriteAt = time.Now()
 	}
 
-	flushSSEEvent := func() {
-		sseData.Flush(processSSEData)
+	dispatchEvent := func(eof bool) {
+		if eventBuffer.Len() == 0 {
+			return
+		}
+		event := append([]byte(nil), eventBuffer.Bytes()...)
+		eventBuffer.Reset()
+		semantic := false
+		final := false
+		hasData := false
+		var dataAccumulator openAISSEDataAccumulator
+		for _, rawLine := range bytes.Split(event, []byte("\n")) {
+			line := strings.TrimRight(string(rawLine), "\r")
+			dataAccumulator.AddLine(line, func(dataBytes []byte) {
+				hasData = true
+				seenSSEData = true
+				fallbackBody.Reset()
+				fallbackBytes = 0
+				mergeOpenAIUsage(&usage, dataBytes)
+				imageCounter.AddSSEData(dataBytes)
+				semantic = semantic || openAIImagesPayloadStartsSemanticOutput(dataBytes)
+				final = final || openAIImagesPayloadIsFinalOutput(dataBytes)
+			})
+		}
+		dataAccumulator.Flush(func(dataBytes []byte) {
+			hasData = true
+			seenSSEData = true
+			fallbackBody.Reset()
+			fallbackBytes = 0
+			mergeOpenAIUsage(&usage, dataBytes)
+			imageCounter.AddSSEData(dataBytes)
+			semantic = semantic || openAIImagesPayloadStartsSemanticOutput(dataBytes)
+			final = final || openAIImagesPayloadIsFinalOutput(dataBytes)
+		})
+		if !hasData && !seenSSEData && !fallbackTooLarge {
+			fallbackBytes += int64(len(event))
+			if fallbackBytes <= fallbackLimit {
+				_, _ = fallbackBody.Write(event)
+			} else {
+				fallbackTooLarge = true
+				fallbackBody.Reset()
+			}
+		}
+		if eof && !hasData && !seenSSEData {
+			body := bytes.TrimSpace(fallbackBody.Bytes())
+			if len(body) > 0 && gjson.ValidBytes(body) {
+				mergeOpenAIUsage(&usage, body)
+				imageCounter.AddJSONResponse(body)
+				semantic = imageCounter.Count() > 0
+				final = !semantic
+			}
+		}
+		writeEvent(event, semantic, final)
 	}
 
 	processLine := func(line []byte) {
 		if len(line) == 0 {
 			return
 		}
-		if firstTokenMs == nil {
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
-		if !clientDisconnected {
-			if _, writeErr := c.Writer.Write(line); writeErr != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream client disconnected, continue draining upstream for billing")
-			} else {
-				flusher.Flush()
-				lastDownstreamWriteAt = time.Now()
-			}
-		}
-
-		trimmedLine := strings.TrimRight(string(line), "\r\n")
-		if _, ok := extractOpenAISSEDataLine(trimmedLine); ok || strings.TrimSpace(trimmedLine) == "" {
-			sseData.AddLine(trimmedLine, processSSEData)
-			return
-		}
-		if !seenSSEData && !fallbackTooLarge {
-			fallbackBytes += int64(len(line))
-			if fallbackBytes <= fallbackLimit {
-				_, _ = fallbackBody.Write(line)
-			} else {
-				fallbackTooLarge = true
-				fallbackBody.Reset()
-			}
+		_, _ = eventBuffer.Write(line)
+		if strings.TrimSpace(strings.TrimRight(string(line), "\r\n")) == "" {
+			dispatchEvent(false)
 		}
 	}
 
-	finalizeFallbackBody := func() {
-		if seenSSEData || fallbackBody.Len() == 0 {
-			return
-		}
-		body := bytes.TrimSpace(fallbackBody.Bytes())
-		if len(body) == 0 {
-			return
-		}
-		mergeOpenAIUsage(&usage, body)
-		imageCounter.AddJSONResponse(body)
+	finalizePendingEvent := func() {
+		dispatchEvent(true)
 	}
 
 	streamInterval := s.openAIImageStreamDataInterval()
@@ -1107,16 +1170,24 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		for {
 			line, err := reader.ReadBytes('\n')
 			processLine(line)
+			if processErr != nil {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+			}
 			if err == io.EOF {
 				break
 			}
 			if err != nil {
-				flushSSEEvent()
+				finalizePendingEvent()
+				if processErr != nil {
+					return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+				}
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, err
 			}
 		}
-		flushSSEEvent()
-		finalizeFallbackBody()
+		finalizePendingEvent()
+		if processErr != nil {
+			return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+		}
 		return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, nil
 	}
 
@@ -1182,15 +1253,23 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		select {
 		case ev, ok := <-events:
 			if !ok {
-				flushSSEEvent()
-				finalizeFallbackBody()
+				finalizePendingEvent()
+				if processErr != nil {
+					return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+				}
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, nil
 			}
 			if ev.err != nil {
-				flushSSEEvent()
+				finalizePendingEvent()
+				if processErr != nil {
+					return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+				}
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, ev.err
 			}
 			processLine(ev.line)
+			if processErr != nil {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, processErr
+			}
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
@@ -1200,7 +1279,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, fmt.Errorf("image stream incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream data interval timeout: interval=%s", streamInterval)
-			_ = s.writeOpenAIImagesStreamEvent(c, flusher, "error", buildOpenAIImagesStreamErrorBody(fmt.Sprintf("upstream image stream idle for %s", streamInterval)))
+			if writeErr := writeOpenAIFinalObservedGinOutput(attemptCtx, c, func() error {
+				return s.writeOpenAIImagesStreamEvent(c, flusher, "error", buildOpenAIImagesStreamErrorBody(fmt.Sprintf("upstream image stream idle for %s", streamInterval)))
+			}); writeErr != nil {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, writeErr
+			}
 			return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, fmt.Errorf("image stream data interval timeout")
 		case <-keepaliveCh:
 			if clientDisconnected || time.Since(lastDownstreamWriteAt) < keepaliveInterval {
@@ -1222,6 +1305,40 @@ func (s *OpenAIGatewayService) openAIImageStreamDataInterval() time.Duration {
 		return 0
 	}
 	return time.Duration(s.cfg.Gateway.ImageStreamDataIntervalTimeout) * time.Second
+}
+
+func openAIImagesPayloadStartsSemanticOutput(payload []byte) bool {
+	if OpenAIWSPayloadStartsSemanticOutput(payload) {
+		return true
+	}
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return false
+	}
+	switch strings.TrimSpace(gjson.GetBytes(payload, "type").String()) {
+	case "image_generation.completed", "image_edit.completed":
+		for _, path := range []string{"b64_json", "image_base64", "url", "data"} {
+			if value := gjson.GetBytes(payload, path); value.Exists() && strings.TrimSpace(value.String()) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func openAIImagesPayloadIsFinalOutput(payload []byte) bool {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return false
+	}
+	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+	if isOpenAIWSTerminalEvent(eventType) {
+		return true
+	}
+	switch eventType {
+	case "error", "image_generation.completed", "image_edit.completed", "image_generation.failed", "image_edit.failed":
+		return true
+	default:
+		return gjson.GetBytes(payload, "error").Exists()
+	}
 }
 
 func (s *OpenAIGatewayService) openAIImageStreamKeepaliveInterval() time.Duration {

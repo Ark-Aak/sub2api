@@ -324,6 +324,8 @@ type SystemSettings struct {
 
 	// OpenAI fast/flex policy
 	OpenAIFastPolicySettings *OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
+	// OpenAI admission/lease/sticky rollout policy
+	OpenAIAdmissionPolicySettings *OpenAIAdmissionPolicySettings `json:"openai_admission_policy_settings,omitempty"`
 
 	// 系统全局默认平台配额（key = platform，nil/缺省 = 不限制）
 	DefaultPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"default_platform_quotas,omitempty"`
@@ -440,6 +442,12 @@ type PanelRateLimitSettings struct {
 	PublicIPRPM int  `json:"public_ip_rpm"`
 }
 
+// AccountQuotaEstimateSettings 账号周额度预估标签阈值 DTO。
+type AccountQuotaEstimateSettings struct {
+	LowQualityThresholdUSD  float64 `json:"low_quality_threshold_usd"`
+	HighQualityThresholdUSD float64 `json:"high_quality_threshold_usd"`
+}
+
 // StreamTimeoutSettings 流超时处理配置 DTO
 type StreamTimeoutSettings struct {
 	Enabled                bool   `json:"enabled"`
@@ -489,6 +497,92 @@ type OpenAIFastPolicyRule struct {
 // OpenAIFastPolicySettings OpenAI fast 策略配置 DTO
 type OpenAIFastPolicySettings struct {
 	Rules []OpenAIFastPolicyRule `json:"rules"`
+}
+
+type OpenAIAdmissionSettings struct {
+	MaxReselectAttempts  int    `json:"max_reselect_attempts"`
+	RequireFreshSlot     bool   `json:"require_fresh_slot"`
+	ReserveBeforeForward bool   `json:"reserve_before_forward"`
+	WaitStrategy         string `json:"wait_strategy"`
+	TotalWaitTimeoutMS   int    `json:"total_wait_timeout_ms"`
+	WaitSliceMS          int    `json:"wait_slice_ms"`
+}
+
+type OpenAIAdmissionLeaseSettings struct {
+	RenewIntervalSeconds        int    `json:"renew_interval_seconds"`
+	OperationTimeoutMS          int    `json:"operation_timeout_ms"`
+	FailClosedAfterSeconds      int    `json:"fail_closed_after_seconds"`
+	UpstreamDrainTimeoutSeconds int    `json:"upstream_drain_timeout_seconds"`
+	DisconnectPolicy            string `json:"disconnect_policy"`
+	LeaseLostPolicy             string `json:"lease_lost_policy"`
+}
+
+type OpenAIAdmissionStickySettings struct {
+	MinSamples                      int     `json:"min_samples"`
+	SampleWindow                    int     `json:"sample_window"`
+	SampleMaxAgeSeconds             int     `json:"sample_max_age_seconds"`
+	AbsoluteTTFTMS                  int     `json:"absolute_ttft_ms"`
+	RelativeTTFTMultiplier          float64 `json:"relative_ttft_multiplier"`
+	ErrorRateThreshold              float64 `json:"error_rate_threshold"`
+	ConsecutiveSlow                 int     `json:"consecutive_slow"`
+	SlowCount                       int     `json:"slow_count"`
+	SlowWindow                      int     `json:"slow_window"`
+	CooldownSeconds                 int     `json:"cooldown_seconds"`
+	MaxCooldownSeconds              int     `json:"max_cooldown_seconds"`
+	AvailabilityFallback            bool    `json:"availability_fallback"`
+	SlowTTFTSessionMigrationEnabled bool    `json:"slow_ttft_session_migration_enabled"`
+	ErrorRateGlobalCircuitEnabled   bool    `json:"error_rate_global_circuit_enabled"`
+	CommitPoint                     string  `json:"commit_point"`
+	MutationMode                    string  `json:"mutation_mode"`
+	ConflictPolicy                  string  `json:"conflict_policy"`
+}
+
+type OpenAIAdmissionRolloutSettings struct {
+	GroupAllowlist      []int64 `json:"group_allowlist"`
+	Percentage          int     `json:"percentage"`
+	ShadowLogSampleRate float64 `json:"shadow_log_sample_rate"`
+}
+
+type OpenAIAdmissionCacheProtectionSettings struct {
+	Enabled                      bool    `json:"enabled"`
+	HotSessionMinCachedTokens    int     `json:"hot_session_min_cached_tokens"`
+	HotSessionMinCacheHitRate    float64 `json:"hot_session_min_cache_hit_rate"`
+	HotSessionTTFTMultiplier     float64 `json:"hot_session_ttft_multiplier"`
+	ColdMigrationSamplesToSkip   int     `json:"cold_migration_samples_to_skip"`
+	CacheTelemetryPendingSeconds int     `json:"cache_telemetry_pending_seconds"`
+}
+
+type OpenAIAdmissionMigrationSettings struct {
+	MinimumBackupResidenceSeconds int     `json:"minimum_backup_residence_seconds"`
+	MigrationCooldownSeconds      int     `json:"migration_cooldown_seconds"`
+	StableBackupTTLSeconds        int     `json:"stable_backup_ttl_seconds"`
+	MinimumBackupHealthSamples    int     `json:"minimum_backup_health_samples"`
+	MaximumBackupCostMultiplier   float64 `json:"maximum_backup_cost_multiplier"`
+}
+
+type OpenAIAdmissionAutoRollbackSettings struct {
+	Enabled                         bool    `json:"enabled"`
+	EvaluationWindowSeconds         int     `json:"evaluation_window_seconds"`
+	MinimumRequests                 int     `json:"minimum_requests"`
+	MaximumLeaseLossRate            float64 `json:"maximum_lease_loss_rate"`
+	MaximumErrorRateIncrease        float64 `json:"maximum_error_rate_increase"`
+	MaximumTTFTP95Multiplier        float64 `json:"maximum_ttft_p95_multiplier"`
+	MaximumCacheHitRateDrop         float64 `json:"maximum_cache_hit_rate_drop"`
+	MaximumUpstreamCostRateIncrease float64 `json:"maximum_upstream_cost_rate_increase"`
+}
+
+// OpenAIAdmissionPolicySettings is a versioned policy envelope. mode=off keeps
+// the current scheduling path unchanged.
+type OpenAIAdmissionPolicySettings struct {
+	Version         int                                    `json:"version"`
+	Mode            string                                 `json:"mode"`
+	Admission       OpenAIAdmissionSettings                `json:"admission"`
+	Lease           OpenAIAdmissionLeaseSettings           `json:"lease"`
+	Sticky          OpenAIAdmissionStickySettings          `json:"sticky"`
+	Rollout         OpenAIAdmissionRolloutSettings         `json:"rollout"`
+	CacheProtection OpenAIAdmissionCacheProtectionSettings `json:"cache_protection"`
+	Migration       OpenAIAdmissionMigrationSettings       `json:"migration"`
+	AutoRollback    OpenAIAdmissionAutoRollbackSettings    `json:"auto_rollback"`
 }
 
 // EmailTemplateEventOption 描述可编辑的通知邮件事件。

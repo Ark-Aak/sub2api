@@ -139,6 +139,30 @@
           :show-now-when-idle="true"
           color="emerald"
         />
+        <div
+          v-if="openAIWeeklyQuotaEstimate !== null"
+          data-test="openai-weekly-quota-estimate"
+          class="flex items-center gap-1.5 pl-[34px] text-[10px] leading-tight text-gray-500 dark:text-gray-400"
+          :title="t('admin.accounts.quotaEstimate.formula')"
+        >
+          <span>
+            {{ t('admin.accounts.quotaEstimate.estimatedWeeklyQuota', { amount: formattedOpenAIWeeklyQuotaEstimate }) }}
+          </span>
+          <span
+            v-if="openAIWeeklyQuotaQuality === 'poor'"
+            data-test="openai-weekly-quota-quality-poor"
+            class="inline-flex rounded-full bg-rose-50 px-1.5 py-0.5 font-medium text-rose-600 ring-1 ring-inset ring-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:ring-rose-800/60"
+          >
+            {{ t('admin.accounts.quotaEstimate.poor') }}
+          </span>
+          <span
+            v-else-if="openAIWeeklyQuotaQuality === 'good'"
+            data-test="openai-weekly-quota-quality-good"
+            class="inline-flex rounded-full bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-600 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:ring-emerald-800/60"
+          >
+            {{ t('admin.accounts.quotaEstimate.good') }}
+          </span>
+        </div>
         <!--
           Upstream codex /wham/usage quota query + reset. The local active-sampling
           refresh button is rendered via the pre-actions slot so the user sees a
@@ -629,8 +653,14 @@
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
+import type { AccountQuotaEstimateSettings } from '@/api/admin/settings'
 import type { GrokQuotaProbeResult } from '@/api/admin/grok'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
+import {
+  DEFAULT_ACCOUNT_QUOTA_ESTIMATE_SETTINGS,
+  classifyAccountQuotaEstimate,
+  estimateWeeklyQuotaUSD
+} from '@/utils/accountQuotaEstimate'
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatRelativeTime } from '@/utils/format'
@@ -652,6 +682,7 @@ const props = withDefaults(
     todayStats?: WindowStats | null
     todayStatsLoading?: boolean
     manualRefreshToken?: number
+    quotaEstimateSettings?: AccountQuotaEstimateSettings
   }>(),
   {
     todayStats: null,
@@ -731,6 +762,27 @@ const geminiUsageAvailable = computed(() => {
 const hasOpenAIUsageFallback = computed(() => {
   if (props.account.platform !== 'openai' || props.account.type !== 'oauth') return false
   return !!usageInfo.value?.five_hour || !!usageInfo.value?.seven_day
+})
+
+const openAIWeeklyQuotaEstimate = computed(() => {
+  const sevenDay = usageInfo.value?.seven_day
+  return estimateWeeklyQuotaUSD(sevenDay?.window_stats?.cost, sevenDay?.utilization)
+})
+
+const openAIWeeklyQuotaQuality = computed(() => {
+  return classifyAccountQuotaEstimate(
+    openAIWeeklyQuotaEstimate.value,
+    props.quotaEstimateSettings ?? DEFAULT_ACCOUNT_QUOTA_ESTIMATE_SETTINGS
+  )
+})
+
+const formattedOpenAIWeeklyQuotaEstimate = computed(() => {
+  const estimate = openAIWeeklyQuotaEstimate.value
+  if (estimate === null) return ''
+  return estimate.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })
 })
 
 const openAIUsageRefreshKey = computed(() => buildOpenAIUsageRefreshKey(props.account))

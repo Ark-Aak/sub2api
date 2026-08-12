@@ -547,6 +547,9 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		// 面板 API 限流配置
 		adminSettings.GET("/panel-rate-limit", h.Admin.Setting.GetPanelRateLimitSettings)
 		adminSettings.PUT("/panel-rate-limit", h.Admin.Setting.UpdatePanelRateLimitSettings)
+		// 账号周额度预估标签阈值
+		adminSettings.GET("/account-quota-estimate", h.Admin.Setting.GetAccountQuotaEstimateSettings)
+		adminSettings.PUT("/account-quota-estimate", h.Admin.Setting.UpdateAccountQuotaEstimateSettings)
 		// 流超时处理配置
 		adminSettings.GET("/stream-timeout", h.Admin.Setting.GetStreamTimeoutSettings)
 		adminSettings.PUT("/stream-timeout", h.Admin.Setting.UpdateStreamTimeoutSettings)
@@ -623,7 +626,7 @@ func registerBackupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	system := admin.Group("/system")
 	{
-			system.POST("/restart", h.Admin.System.RestartService)
+		system.POST("/restart", h.Admin.System.RestartService)
 	}
 }
 

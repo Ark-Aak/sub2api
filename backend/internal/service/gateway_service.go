@@ -542,11 +542,47 @@ type AccountWaitPlan struct {
 	MaxWaiting     int
 }
 
+// OpenAIAdmissionRequirements captures the immutable routing contract used to
+// produce an account selection. Keeping it on the selection lets the handler
+// revalidate the same contract after a queued slot is acquired and lets
+// WaitPlan v2 safely re-run selection without reconstructing endpoint rules.
+type OpenAIAdmissionRequirements struct {
+	GroupID                    int64
+	HasGroupID                 bool
+	Platform                   string
+	PreviousResponseID         string
+	SessionHash                string
+	RequestedModel             string
+	RequiredTransport          OpenAIUpstreamTransport
+	RequiredCapability         OpenAIEndpointCapability
+	RequiredImageCapability    OpenAIImagesCapability
+	RequireCompact             bool
+	PreviousResponseCanMove    bool
+	PreviousResponseHardSticky bool
+	UseUpstreamTokenCost       bool
+	ExcludedAccountIDs         map[int64]struct{}
+}
+
+func (r *OpenAIAdmissionRequirements) groupIDPtr() *int64 {
+	if r == nil || !r.HasGroupID {
+		return nil
+	}
+	groupID := r.GroupID
+	return &groupID
+}
+
 type AccountSelectionResult struct {
-	Account     *Account
-	Acquired    bool
-	ReleaseFunc func()
-	WaitPlan    *AccountWaitPlan // nil means no wait allowed
+	Account                    *Account
+	Acquired                   bool
+	ReleaseFunc                func()
+	WaitPlan                   *AccountWaitPlan // nil means no wait allowed
+	Admission                  *OpenAIAdmissionRequirements
+	StickyIntent               *OpenAIStickyBindingIntent
+	StickyMutationDeferred     bool
+	UpstreamLease              *ManagedUpstreamAccountSlotLease
+	HealthProbe                *OpenAIAccountHealthProbe
+	HealthAvailabilityFallback bool
+	ProxyQuarantineBypass      bool
 	// profitGate 携带本次选号真实生效的利润门（无门为 nil）。门安装在调度栈的
 	// 局部 ctx 上，handler 必须经 ContextWithSelectionProfitGate 重放后才能在
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
@@ -646,6 +682,7 @@ type UpstreamFailoverError struct {
 	NextAccountAction        NextAccountAction
 	ClientStatusCode         int
 	ClientMessage            string
+	Cause                    error
 }
 
 func (e *UpstreamFailoverError) Error() string {
@@ -653,6 +690,13 @@ func (e *UpstreamFailoverError) Error() string {
 		return fmt.Sprintf("credential failure: %s (failover)", e.Reason)
 	}
 	return fmt.Sprintf("upstream error: %d (failover)", e.StatusCode)
+}
+
+func (e *UpstreamFailoverError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 func (e *UpstreamFailoverError) ShouldRetryNextAccount() bool {
@@ -670,7 +714,14 @@ func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
 	if e == nil {
 		return false
 	}
+	if e.Stage == GatewayFailureStageAdmissionCapacity {
+		return false
+	}
 	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount
+}
+
+func (e *UpstreamFailoverError) IsOpenAIAdmissionCapacityLoss() bool {
+	return e != nil && e.Stage == GatewayFailureStageAdmissionCapacity
 }
 
 // sseStreamErrorEventError 表示上游 SSE 流体内出现 event:error 帧。

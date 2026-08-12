@@ -81,20 +81,32 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	body []byte,
 	defaultMappedModel string,
 ) error {
+	writeCountError := func(status int, errType, message string) error {
+		return writeOpenAIFinalResponse(ctx, c, func() error {
+			writeAnthropicCountTokensError(c, status, errType, message)
+			return nil
+		})
+	}
 	if account == nil {
-		writeAnthropicCountTokensError(c, http.StatusServiceUnavailable, "api_error", "No available OpenAI accounts")
+		if writeErr := writeCountError(http.StatusServiceUnavailable, "api_error", "No available OpenAI accounts"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("count_tokens: missing account")
 	}
 
 	prepared, err := prepareOpenAIInputTokensCountRequest(body, account, defaultMappedModel)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		if writeErr := writeCountError(http.StatusBadRequest, "invalid_request_error", "Failed to parse request body"); writeErr != nil {
+			return writeErr
+		}
 		return err
 	}
 
 	upstreamBody, err := marshalOpenAIUpstreamJSON(prepared.Request)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
+		if writeErr := writeCountError(http.StatusInternalServerError, "api_error", "Failed to build request"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("marshal openai input_tokens body: %w", err)
 	}
 
@@ -108,13 +120,17 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
+		if writeErr := writeCountError(http.StatusBadGateway, "upstream_error", "Failed to get access token"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("get access token: %w", err)
 	}
 
 	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
+		if writeErr := writeCountError(http.StatusInternalServerError, "api_error", "Failed to build request"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("build input_tokens request: %w", err)
 	}
 
@@ -126,21 +142,30 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+		if writeErr := writeCountError(http.StatusBadGateway, "upstream_error", "Upstream request failed"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("openai input_tokens upstream request failed: %s", safeErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		if writeErr := writeCountError(http.StatusBadGateway, "upstream_error", "Failed to read response"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("read input_tokens response: %w", err)
 	}
 
 	if resp.StatusCode >= 400 {
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if account.Type == AccountTypeOAuth && isOpenAIOAuthInputTokensUnsupported(resp.StatusCode, respBody) {
-			writeOpenAIOAuthInputTokensFallback(c, account, prepared, resp.StatusCode)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeOpenAIOAuthInputTokensFallback(c, account, prepared, resp.StatusCode)
+				return nil
+			}); writeErr != nil {
+				return writeErr
+			}
 			return nil
 		}
 
@@ -149,7 +174,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		}
 
 		if isOpenAIInputTokensUnsupported(resp.StatusCode, respBody) {
-			writeAnthropicCountTokensError(c, http.StatusNotFound, "not_found_error", "Token counting is not supported by upstream")
+			if writeErr := writeCountError(http.StatusNotFound, "not_found_error", "Token counting is not supported by upstream"); writeErr != nil {
+				return writeErr
+			}
 			return nil
 		}
 
@@ -170,7 +197,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		case 500, 502, 503, 504, 529:
 			errMsg = "Upstream service temporarily unavailable"
 		}
-		writeAnthropicCountTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		if writeErr := writeCountError(resp.StatusCode, "upstream_error", errMsg); writeErr != nil {
+			return writeErr
+		}
 		if upstreamMsg == "" {
 			return fmt.Errorf("input_tokens upstream error: %d", resp.StatusCode)
 		}
@@ -179,13 +208,19 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 
 	inputTokens := gjson.GetBytes(respBody, "input_tokens")
 	if !inputTokens.Exists() {
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response missing input_tokens")
+		if writeErr := writeCountError(http.StatusBadGateway, "upstream_error", "Upstream response missing input_tokens"); writeErr != nil {
+			return writeErr
+		}
 		return fmt.Errorf("input_tokens response missing input_tokens field")
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"input_tokens": int(inputTokens.Int()),
-	})
+	if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+		return renderOpenAIFinalJSON(c, http.StatusOK, gin.H{
+			"input_tokens": int(inputTokens.Int()),
+		})
+	}); writeErr != nil {
+		return writeErr
+	}
 	return nil
 }
 

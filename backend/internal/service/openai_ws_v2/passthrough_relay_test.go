@@ -41,6 +41,15 @@ type closeSpyFrameConn struct {
 	closeCalls atomic.Int32
 }
 
+type terminalWriteRaceClientConn struct {
+	writeStarted chan struct{}
+	releaseWrite chan struct{}
+	writeErr     error
+	startOnce    sync.Once
+}
+
+type downstreamWriteEOFConn struct{}
+
 func newPassthroughTestFrameConn(frames []passthroughTestFrame, autoClose bool) *passthroughTestFrameConn {
 	c := &passthroughTestFrameConn{
 		readCh: make(chan passthroughTestFrame, len(frames)+1),
@@ -179,6 +188,55 @@ func (c *closeSpyFrameConn) CloseCalls() int32 {
 	return c.closeCalls.Load()
 }
 
+func newTerminalWriteRaceClientConn(writeErr error) *terminalWriteRaceClientConn {
+	return &terminalWriteRaceClientConn{
+		writeStarted: make(chan struct{}),
+		releaseWrite: make(chan struct{}),
+		writeErr:     writeErr,
+	}
+}
+
+func (c *terminalWriteRaceClientConn) ReadFrame(ctx context.Context) (coderws.MessageType, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return coderws.MessageText, nil, ctx.Err()
+	case <-c.writeStarted:
+		return coderws.MessageText, nil, io.EOF
+	}
+}
+
+func (c *terminalWriteRaceClientConn) WriteFrame(ctx context.Context, _ coderws.MessageType, _ []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.startOnce.Do(func() { close(c.writeStarted) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.releaseWrite:
+		return c.writeErr
+	}
+}
+
+func (c *terminalWriteRaceClientConn) Close() error { return nil }
+
+func (c *downstreamWriteEOFConn) ReadFrame(ctx context.Context) (coderws.MessageType, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	<-ctx.Done()
+	return coderws.MessageText, nil, ctx.Err()
+}
+
+func (c *downstreamWriteEOFConn) WriteFrame(context.Context, coderws.MessageType, []byte) error {
+	return io.EOF
+}
+
+func (c *downstreamWriteEOFConn) Close() error { return nil }
+
 func TestRelay_BasicRelayAndUsage(t *testing.T) {
 	t.Parallel()
 
@@ -202,7 +260,7 @@ func TestRelay_BasicRelayAndUsage(t *testing.T) {
 	require.Equal(t, 7, result.Usage.InputTokens)
 	require.Equal(t, 3, result.Usage.OutputTokens)
 	require.Equal(t, 2, result.Usage.CacheReadInputTokens)
-	require.NotNil(t, result.FirstTokenMs)
+	require.Nil(t, result.FirstTokenMs, "terminal-only responses must not be counted as TTFT")
 	require.Equal(t, int64(1), result.ClientToUpstreamFrames)
 	require.Equal(t, int64(1), result.UpstreamToClientFrames)
 	require.Equal(t, int64(0), result.DroppedDownstreamFrames)
@@ -254,8 +312,26 @@ func TestRelay_UpstreamDisconnect(t *testing.T) {
 	defer cancel()
 
 	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{})
-	// 上游 EOF 属于 disconnect，标记为 graceful
-	require.Nil(t, relayExit, "上游 EOF 应被视为 graceful disconnect")
+	require.NotNil(t, relayExit, "terminal 前上游 EOF 不能被误报为成功")
+	require.Equal(t, "upstream_incomplete", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, errRelayUpstreamClosedBeforeTerminal)
+	require.Equal(t, "gpt-4o", result.RequestModel)
+}
+
+func TestRelay_LegacySemanticsPreservesUpstreamEOFSuccess(t *testing.T) {
+	t.Parallel()
+
+	clientConn := newPassthroughTestFrameConn(nil, false)
+	upstreamConn := newPassthroughTestFrameConn(nil, true)
+	result, relayExit := Relay(
+		context.Background(),
+		clientConn,
+		upstreamConn,
+		[]byte(`{"type":"response.create","model":"gpt-4o","input":[]}`),
+		RelayOptions{PreserveLegacySemantics: func() bool { return true }},
+	)
+
+	require.Nil(t, relayExit)
 	require.Equal(t, "gpt-4o", result.RequestModel)
 }
 
@@ -270,10 +346,87 @@ func TestRelay_ClientDisconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{})
+	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
+		UpstreamDrainTimeout: 25 * time.Millisecond,
+	})
 	require.NotNil(t, relayExit, "客户端 EOF 应返回可观测的中断状态")
-	require.Equal(t, "client_disconnected", relayExit.Stage)
+	require.Equal(t, "drain_timeout", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, errRelayUpstreamDrainTimeout)
 	require.Equal(t, "gpt-4o", result.RequestModel)
+}
+
+func TestRelay_LegacySemanticsPreservesSilentClientEOFDrainTimeout(t *testing.T) {
+	t.Parallel()
+
+	clientConn := newPassthroughTestFrameConn(nil, true)
+	upstreamConn := newPassthroughTestFrameConn(nil, false)
+	result, relayExit := Relay(
+		context.Background(),
+		clientConn,
+		upstreamConn,
+		[]byte(`{"type":"response.create","model":"gpt-4o","input":[]}`),
+		RelayOptions{
+			FirstMessageSent:        true,
+			UpstreamDrainTimeout:    25 * time.Millisecond,
+			PreserveLegacySemantics: func() bool { return true },
+		},
+	)
+
+	require.Nil(t, relayExit)
+	require.Equal(t, "gpt-4o", result.RequestModel)
+}
+
+func TestRelay_LegacySemanticsPreservesWriteClientStageWithoutDrain(t *testing.T) {
+	t.Parallel()
+
+	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
+		{
+			msgType: coderws.MessageText,
+			payload: []byte(`{"type":"response.output_text.delta","response_id":"resp_write_eof","delta":"hello"}`),
+		},
+	}, false)
+	_, relayExit := Relay(
+		context.Background(),
+		&downstreamWriteEOFConn{},
+		upstreamConn,
+		[]byte(`{"type":"response.create","model":"gpt-4o","input":[]}`),
+		RelayOptions{
+			UpstreamDrainTimeout:    25 * time.Millisecond,
+			PreserveLegacySemantics: func() bool { return true },
+		},
+	)
+
+	require.NotNil(t, relayExit)
+	require.Equal(t, "write_client", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, io.EOF)
+}
+
+func TestRelay_LegacySemanticsForwardsDuplicateTerminalFrames(t *testing.T) {
+	t.Parallel()
+
+	terminal := []byte(`{"type":"response.completed","response":{"id":"resp_duplicate_legacy","usage":{"input_tokens":1,"output_tokens":1}}}`)
+	clientConn := newPassthroughTestFrameConn(nil, false)
+	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
+		{msgType: coderws.MessageText, payload: terminal},
+		{msgType: coderws.MessageText, payload: terminal},
+	}, true)
+	turns := atomic.Int32{}
+	result, relayExit := Relay(
+		context.Background(),
+		clientConn,
+		upstreamConn,
+		[]byte(`{"type":"response.create","model":"gpt-4o","input":[]}`),
+		RelayOptions{
+			PreserveLegacySemantics: func() bool { return true },
+			OnTurnComplete:          func(RelayTurnResult) { turns.Add(1) },
+		},
+	)
+
+	require.Nil(t, relayExit)
+	require.Len(t, clientConn.Writes(), 2)
+	require.Equal(t, int32(2), turns.Load())
+	require.Equal(t, 2, result.Usage.InputTokens)
+	require.Equal(t, 2, result.Usage.OutputTokens)
 }
 
 func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
@@ -295,11 +448,14 @@ func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	var turn RelayTurnResult
 	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
 		UpstreamDrainTimeout: 400 * time.Millisecond,
+		OnTurnComplete: func(current RelayTurnResult) {
+			turn = current
+		},
 	})
-	require.NotNil(t, relayExit)
-	require.Equal(t, "client_disconnected", relayExit.Stage)
+	require.Nil(t, relayExit, "drain 捕获到 terminal 后应按上游结果完成")
 	require.Equal(t, "resp_drain", result.RequestID)
 	require.Equal(t, "response.completed", result.TerminalEventType)
 	require.Equal(t, 6, result.Usage.InputTokens)
@@ -308,6 +464,124 @@ func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
 	require.Equal(t, int64(1), result.ClientToUpstreamFrames)
 	require.Equal(t, int64(0), result.UpstreamToClientFrames)
 	require.Equal(t, int64(1), result.DroppedDownstreamFrames)
+	require.Equal(t, "resp_drain", turn.RequestID)
+	require.False(t, turn.TerminalWriteAttempted)
+	require.False(t, turn.TerminalDelivered)
+	require.NoError(t, turn.TerminalWriteError)
+	require.True(t, turn.DownstreamDropped)
+}
+
+func TestRelay_ClientReadDisconnectDuringTerminalWriteWaitsForCompletion(t *testing.T) {
+	clientConn := newTerminalWriteRaceClientConn(nil)
+	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
+		{
+			msgType: coderws.MessageText,
+			payload: []byte(`{"type":"response.completed","response":{"id":"resp_terminal_write_race","usage":{"input_tokens":8,"output_tokens":5}}}`),
+		},
+	}, true)
+	firstExitObserved := make(chan struct{})
+	var firstExitOnce sync.Once
+	turns := atomic.Int32{}
+	type relayOutcome struct {
+		result RelayResult
+		exit   *RelayExit
+	}
+	done := make(chan relayOutcome, 1)
+	go func() {
+		result, relayExit := Relay(
+			context.Background(),
+			clientConn,
+			upstreamConn,
+			[]byte(`{"type":"response.create","model":"gpt-5"}`),
+			RelayOptions{
+				UpstreamDrainTimeout: time.Second,
+				BeforeRelayCancel: func(RelayExit) {
+					firstExitOnce.Do(func() { close(firstExitObserved) })
+				},
+				OnTurnComplete: func(RelayTurnResult) { turns.Add(1) },
+			},
+		)
+		done <- relayOutcome{result: result, exit: relayExit}
+	}()
+
+	select {
+	case <-firstExitObserved:
+	case <-time.After(time.Second):
+		t.Fatal("client read disconnect was not observed")
+	}
+	select {
+	case <-done:
+		t.Fatal("relay returned while the terminal downstream write was still in flight")
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(clientConn.releaseWrite)
+
+	select {
+	case outcome := <-done:
+		require.Nil(t, outcome.exit)
+		require.Equal(t, "resp_terminal_write_race", outcome.result.RequestID)
+		require.Equal(t, 8, outcome.result.Usage.InputTokens)
+		require.Equal(t, 5, outcome.result.Usage.OutputTokens)
+		require.Equal(t, int32(1), turns.Load())
+	case <-time.After(time.Second):
+		t.Fatal("relay did not finish after terminal downstream write completed")
+	}
+}
+
+func TestRelay_TerminalWriteLossReturnsWriteErrorAfterUsageSettlement(t *testing.T) {
+	clientConn := newTerminalWriteRaceClientConn(context.DeadlineExceeded)
+	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
+		{
+			msgType: coderws.MessageText,
+			payload: []byte(`{"type":"response.completed","response":{"id":"resp_terminal_write_loss","usage":{"input_tokens":13,"output_tokens":7}}}`),
+		},
+	}, true)
+	firstExitObserved := make(chan struct{})
+	var firstExitOnce sync.Once
+	turns := atomic.Int32{}
+	done := make(chan struct {
+		result RelayResult
+		exit   *RelayExit
+	}, 1)
+	go func() {
+		result, relayExit := Relay(
+			context.Background(),
+			clientConn,
+			upstreamConn,
+			[]byte(`{"type":"response.create","model":"gpt-5"}`),
+			RelayOptions{
+				UpstreamDrainTimeout: time.Second,
+				BeforeRelayCancel: func(RelayExit) {
+					firstExitOnce.Do(func() { close(firstExitObserved) })
+				},
+				OnTurnComplete: func(RelayTurnResult) { turns.Add(1) },
+			},
+		)
+		done <- struct {
+			result RelayResult
+			exit   *RelayExit
+		}{result: result, exit: relayExit}
+	}()
+
+	select {
+	case <-firstExitObserved:
+	case <-time.After(time.Second):
+		t.Fatal("client read disconnect was not observed")
+	}
+	close(clientConn.releaseWrite)
+
+	select {
+	case outcome := <-done:
+		require.NotNil(t, outcome.exit)
+		require.Equal(t, "write_client", outcome.exit.Stage)
+		require.ErrorIs(t, outcome.exit.Err, context.DeadlineExceeded)
+		require.Equal(t, "resp_terminal_write_loss", outcome.result.RequestID)
+		require.Equal(t, 13, outcome.result.Usage.InputTokens)
+		require.Equal(t, 7, outcome.result.Usage.OutputTokens)
+		require.Equal(t, int32(1), turns.Load())
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("terminal write loss was swallowed until the full drain timeout")
+	}
 }
 
 func TestRelay_IdleTimeout(t *testing.T) {
@@ -437,37 +711,65 @@ func TestRelay_OnTurnComplete_PerTerminalEvent(t *testing.T) {
 	t.Parallel()
 
 	clientConn := newPassthroughTestFrameConn(nil, false)
-	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
-		{
-			msgType: coderws.MessageText,
-			payload: []byte(`{"type":"response.completed","response":{"id":"resp_turn_1","usage":{"input_tokens":2,"output_tokens":1}}}`),
-		},
-		{
-			msgType: coderws.MessageText,
-			payload: []byte(`{"type":"response.failed","response":{"id":"resp_turn_2","usage":{"input_tokens":3,"output_tokens":4}}}`),
-		},
-	}, true)
+	upstreamConn := newPassthroughTestFrameConn(nil, false)
 
 	firstPayload := []byte(`{"type":"response.create","model":"gpt-5.3-codex","input":[]}`)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	turns := make([]RelayTurnResult, 0, 2)
-	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
-		OnTurnComplete: func(turn RelayTurnResult) {
-			turns = append(turns, turn)
-		},
-	})
+	turns := make(chan RelayTurnResult, 2)
+	type relayOutcome struct {
+		result RelayResult
+		exit   *RelayExit
+	}
+	outcomeCh := make(chan relayOutcome, 1)
+	go func() {
+		result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
+			OnTurnComplete: func(turn RelayTurnResult) {
+				turns <- turn
+			},
+		})
+		outcomeCh <- relayOutcome{result: result, exit: relayExit}
+	}()
+
+	require.Eventually(t, func() bool { return len(upstreamConn.Writes()) == 1 }, time.Second, 10*time.Millisecond)
+	upstreamConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.completed","response":{"id":"resp_turn_1","usage":{"input_tokens":2,"output_tokens":1}}}`),
+	}
+	firstTurn := <-turns
+
+	clientConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.create","model":"gpt-5.3-codex","input":[]}`),
+	}
+	require.Eventually(t, func() bool { return len(upstreamConn.Writes()) == 2 }, time.Second, 10*time.Millisecond)
+	upstreamConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.failed","response":{"id":"resp_turn_2","usage":{"input_tokens":3,"output_tokens":4}}}`),
+	}
+	secondTurn := <-turns
+
+	_ = upstreamConn.Close()
+	outcome := <-outcomeCh
+	result, relayExit := outcome.result, outcome.exit
 	require.Nil(t, relayExit)
-	require.Len(t, turns, 2)
-	require.Equal(t, "resp_turn_1", turns[0].RequestID)
-	require.Equal(t, "response.completed", turns[0].TerminalEventType)
-	require.Equal(t, 2, turns[0].Usage.InputTokens)
-	require.Equal(t, 1, turns[0].Usage.OutputTokens)
-	require.Equal(t, "resp_turn_2", turns[1].RequestID)
-	require.Equal(t, "response.failed", turns[1].TerminalEventType)
-	require.Equal(t, 3, turns[1].Usage.InputTokens)
-	require.Equal(t, 4, turns[1].Usage.OutputTokens)
+	require.Equal(t, "resp_turn_1", firstTurn.RequestID)
+	require.Equal(t, "response.completed", firstTurn.TerminalEventType)
+	require.Equal(t, 2, firstTurn.Usage.InputTokens)
+	require.Equal(t, 1, firstTurn.Usage.OutputTokens)
+	require.True(t, firstTurn.TerminalWriteAttempted)
+	require.True(t, firstTurn.TerminalDelivered)
+	require.NoError(t, firstTurn.TerminalWriteError)
+	require.False(t, firstTurn.DownstreamDropped)
+	require.Equal(t, "resp_turn_2", secondTurn.RequestID)
+	require.Equal(t, "response.failed", secondTurn.TerminalEventType)
+	require.Equal(t, 3, secondTurn.Usage.InputTokens)
+	require.Equal(t, 4, secondTurn.Usage.OutputTokens)
+	require.True(t, secondTurn.TerminalWriteAttempted)
+	require.True(t, secondTurn.TerminalDelivered)
+	require.NoError(t, secondTurn.TerminalWriteError)
+	require.False(t, secondTurn.DownstreamDropped)
 	require.Equal(t, 5, result.Usage.InputTokens)
 	require.Equal(t, 5, result.Usage.OutputTokens)
 }
@@ -565,6 +867,117 @@ func TestRelay_OnTurnComplete_ProvidesTurnMetrics(t *testing.T) {
 	require.Greater(t, result.Duration.Milliseconds(), int64(0))
 }
 
+func TestRelay_OnTurnComplete_UsesPrewrittenFirstMessageTimestamp(t *testing.T) {
+	t.Parallel()
+
+	clientConn := newPassthroughTestFrameConn(nil, false)
+	upstreamConn := newPassthroughTestFrameConn([]passthroughTestFrame{
+		{
+			msgType: coderws.MessageText,
+			payload: []byte(`{"type":"response.output_text.delta","response_id":"resp_prewrite","delta":"hi"}`),
+		},
+		{
+			msgType: coderws.MessageText,
+			payload: []byte(`{"type":"response.completed","response":{"id":"resp_prewrite","usage":{"input_tokens":2,"output_tokens":1}}}`),
+		},
+	}, true)
+
+	base := time.Unix(1_000, 0)
+	now := base.Add(500 * time.Millisecond)
+	var turn RelayTurnResult
+	result, relayExit := Relay(
+		context.Background(),
+		clientConn,
+		upstreamConn,
+		[]byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[]}`),
+		RelayOptions{
+			FirstMessageSent:   true,
+			FirstMessageSentAt: base,
+			Now:                func() time.Time { return now },
+			OnTurnComplete: func(current RelayTurnResult) {
+				turn = current
+			},
+		},
+	)
+
+	require.Nil(t, relayExit)
+	require.Empty(t, upstreamConn.Writes(), "the prewritten first response.create must not be sent twice")
+	require.Equal(t, "resp_prewrite", turn.RequestID)
+	require.Equal(t, 500, *turn.FirstTokenMs)
+	require.Equal(t, 500*time.Millisecond, turn.Duration)
+	require.NotNil(t, result.FirstTokenMs)
+	require.Equal(t, 500, *result.FirstTokenMs, "relay-wide TTFT must preserve the actual prewritten send timestamp")
+}
+
+func TestRelay_OnTurnComplete_SubsequentTurnStartsAfterResponseCreateWrite(t *testing.T) {
+	t.Parallel()
+
+	clientConn := newPassthroughTestFrameConn(nil, false)
+	upstreamConn := newPassthroughTestFrameConn(nil, false)
+	base := time.Unix(2_000, 0)
+	var nowNanos atomic.Int64
+	nowNanos.Store(base.UnixNano())
+	nowFn := func() time.Time { return time.Unix(0, nowNanos.Load()) }
+	turns := make(chan RelayTurnResult, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Relay(
+			context.Background(),
+			clientConn,
+			upstreamConn,
+			[]byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[]}`),
+			RelayOptions{
+				Now: nowFn,
+				OnTurnComplete: func(turn RelayTurnResult) {
+					turns <- turn
+				},
+			},
+		)
+	}()
+
+	require.Eventually(t, func() bool { return len(upstreamConn.Writes()) == 1 }, time.Second, 10*time.Millisecond)
+	nowNanos.Store(base.Add(100 * time.Millisecond).UnixNano())
+	upstreamConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.completed","response":{"id":"resp_first","usage":{"input_tokens":1,"output_tokens":1}}}`),
+	}
+	<-turns
+
+	nowNanos.Store(base.Add(2 * time.Second).UnixNano())
+	clientConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[]}`),
+	}
+	require.Eventually(t, func() bool { return len(upstreamConn.Writes()) == 2 }, time.Second, 10*time.Millisecond)
+
+	nowNanos.Store(base.Add(2350 * time.Millisecond).UnixNano())
+	upstreamConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.output_text.delta","response_id":"resp_second","delta":"hi"}`),
+	}
+	require.Eventually(t, func() bool { return len(clientConn.Writes()) == 2 }, time.Second, 10*time.Millisecond)
+
+	nowNanos.Store(base.Add(2800 * time.Millisecond).UnixNano())
+	upstreamConn.readCh <- passthroughTestFrame{
+		msgType: coderws.MessageText,
+		payload: []byte(`{"type":"response.completed","response":{"id":"resp_second","usage":{"input_tokens":2,"output_tokens":1}}}`),
+	}
+	secondTurn := <-turns
+	require.Equal(t, "resp_second", secondTurn.RequestID)
+	require.NotNil(t, secondTurn.FirstTokenMs)
+	require.Equal(t, 350, *secondTurn.FirstTokenMs)
+	require.Equal(t, 800*time.Millisecond, secondTurn.Duration)
+
+	_ = clientConn.Close()
+	_ = upstreamConn.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not stop after test connections closed")
+	}
+}
+
 func TestRelay_BinaryFramePassthrough(t *testing.T) {
 	t.Parallel()
 
@@ -583,7 +996,9 @@ func TestRelay_BinaryFramePassthrough(t *testing.T) {
 	defer cancel()
 
 	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{})
-	require.Nil(t, relayExit)
+	require.NotNil(t, relayExit)
+	require.Equal(t, "upstream_incomplete", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, errRelayUpstreamClosedBeforeTerminal)
 	// binary frame 不解析 usage
 	require.Equal(t, 0, result.Usage.InputTokens)
 
@@ -609,7 +1024,9 @@ func TestRelay_BinaryJSONFrameSkipsObservation(t *testing.T) {
 	defer cancel()
 
 	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{})
-	require.Nil(t, relayExit)
+	require.NotNil(t, relayExit)
+	require.Equal(t, "upstream_incomplete", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, errRelayUpstreamClosedBeforeTerminal)
 	require.Equal(t, 0, result.Usage.InputTokens)
 	require.Equal(t, "", result.RequestID)
 	require.Equal(t, "", result.TerminalEventType)
@@ -636,7 +1053,9 @@ func TestRelay_UpstreamErrorEventPassthroughRaw(t *testing.T) {
 	defer cancel()
 
 	_, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{})
-	require.Nil(t, relayExit)
+	require.NotNil(t, relayExit)
+	require.Equal(t, "upstream_incomplete", relayExit.Stage)
+	require.ErrorIs(t, relayExit.Err, errRelayUpstreamClosedBeforeTerminal)
 
 	clientWrites := clientConn.Writes()
 	require.Len(t, clientWrites, 1)

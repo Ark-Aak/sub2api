@@ -316,17 +316,30 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	resp *http.Response,
 	writeError compatErrorWriter,
 ) (*apicompat.ChatCompletionsResponse, OpenAIUsage, error) {
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	attemptCtx := openAIUpstreamResponseContext(resp)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
-		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
-			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+				openAITooLargeError(c)
+			} else {
+				writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
+			}
+			return nil
+		}); writeErr != nil {
+			return nil, OpenAIUsage{}, writeErr
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
 	}
 
 	var ccResp apicompat.ChatCompletionsResponse
 	if err := json.Unmarshal(respBody, &ccResp); err != nil {
-		writeError(c, http.StatusBadGateway, "api_error", "Failed to parse upstream response")
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			writeError(c, http.StatusBadGateway, "api_error", "Failed to parse upstream response")
+			return nil
+		}); writeErr != nil {
+			return nil, OpenAIUsage{}, writeErr
+		}
 		return nil, OpenAIUsage{}, fmt.Errorf("parse chat completions response: %w", err)
 	}
 

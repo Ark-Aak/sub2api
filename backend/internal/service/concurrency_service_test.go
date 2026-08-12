@@ -609,6 +609,27 @@ func TestIncrementAccountWaitCount_FailOpen(t *testing.T) {
 	require.True(t, allowed, "Redis 错误时应 fail-open")
 }
 
+func TestIncrementAccountWaitCountStrict_FailsClosedOnCacheError(t *testing.T) {
+	cacheErr := errors.New("redis error")
+	cache := &stubConcurrencyCacheForTest{waitErr: cacheErr}
+	svc := NewConcurrencyService(cache)
+
+	allowed, err := svc.IncrementAccountWaitCountStrict(context.Background(), 1, 10)
+
+	require.False(t, allowed)
+	require.ErrorIs(t, err, ErrAdmissionWaitCounterUnavailable)
+	require.ErrorIs(t, err, cacheErr)
+}
+
+func TestIncrementWaitCountStrict_FailsClosedWithoutCache(t *testing.T) {
+	svc := &ConcurrencyService{cache: nil}
+
+	allowed, err := svc.IncrementWaitCountStrict(context.Background(), 1, 10)
+
+	require.False(t, allowed)
+	require.ErrorIs(t, err, ErrAdmissionWaitCounterUnavailable)
+}
+
 func TestIncrementAccountWaitCount_NilCache(t *testing.T) {
 	svc := &ConcurrencyService{cache: nil}
 

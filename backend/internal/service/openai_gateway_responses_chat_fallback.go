@@ -25,15 +25,25 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	body []byte,
 ) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
+	writeClientError := func(status int, errType, message string) error {
+		return writeOpenAIFinalResponse(ctx, c, func() error {
+			writeOpenAIResponsesFallbackError(c, status, errType, message)
+			return nil
+		})
+	}
 
 	var responsesReq apicompat.ResponsesRequest
 	if err := json.Unmarshal(body, &responsesReq); err != nil {
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		if writeErr := writeClientError(http.StatusBadRequest, "invalid_request_error", "Failed to parse request body"); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
 	originalModel := strings.TrimSpace(responsesReq.Model)
 	if originalModel == "" {
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
+		if writeErr := writeClientError(http.StatusBadRequest, "invalid_request_error", "model is required"); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("missing model in request")
 	}
 
@@ -45,7 +55,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	// 为带 namespace 字段的 function_call 项。
 	effectiveTools, err := apicompat.EffectiveResponsesTools(&responsesReq)
 	if err != nil {
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		if writeErr := writeClientError(http.StatusBadRequest, "invalid_request_error", err.Error()); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("resolve responses tools: %w", err)
 	}
 	customTools := apicompat.CustomToolNames(effectiveTools)
@@ -54,7 +66,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequest(&responsesReq)
 	if err != nil {
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		if writeErr := writeClientError(http.StatusBadRequest, "invalid_request_error", err.Error()); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("convert responses to chat completions: %w", err)
 	}
 
@@ -76,7 +90,12 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	if err != nil {
 		var blocked *OpenAIFastBlockedError
 		if errors.As(err, &blocked) {
-			writeOpenAIFastPolicyBlockedResponse(c, blocked)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeOpenAIFastPolicyBlockedResponse(c, blocked)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, err
 	}
@@ -137,10 +156,14 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 	}
 	responsesResp := apicompat.ChatCompletionsResponseToResponses(ccResp, originalModel, customTools, toolSearch, namespaceTools)
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if writeErr := writeOpenAIFinalResponse(openAIUpstreamResponseContext(resp), c, func() error {
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
+		return renderOpenAIFinalJSON(c, http.StatusOK, responsesResp)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
-	c.JSON(http.StatusOK, responsesResp)
 
 	return &OpenAIForwardResult{
 		RequestID:       requestID,
@@ -176,13 +199,20 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	state.ToolSearchDeclared = toolSearch
 	state.NamespaceTools = namespaceTools
 	clientDisconnected := false
+	attemptCtx := openAIUpstreamResponseContext(resp)
+	var outputDeliveryErr error
 
 	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
-		if clientDisconnected || len(events) == 0 {
+		if clientDisconnected || outputDeliveryErr != nil || len(events) == 0 {
 			return
 		}
-		writeStreamHeaders()
+		semantic := false
+		final := false
+		encoded := make([]string, 0, len(events))
 		for _, event := range events {
+			eventJSON, _ := json.Marshal(event)
+			semantic = semantic || OpenAIWSPayloadStartsSemanticOutput(eventJSON)
+			final = final || isOpenAIWSTerminalEvent(event.Type)
 			sse, err := apicompat.ResponsesEventToSSE(event)
 			if err != nil {
 				logger.L().Warn("openai responses chat fallback: failed to marshal stream event",
@@ -191,16 +221,40 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				)
 				continue
 			}
-			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-				clientDisconnected = true
-				logger.L().Debug("openai responses chat fallback: client disconnected, continuing to drain upstream for billing",
-					zap.Error(err),
-					zap.String("request_id", requestID),
-				)
-				return
-			}
+			encoded = append(encoded, sse)
 		}
-		c.Writer.Flush()
+		if len(encoded) == 0 {
+			return
+		}
+		write := func() error {
+			writeStreamHeaders()
+			for _, sse := range encoded {
+				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+					return err
+				}
+			}
+			c.Writer.Flush()
+			return nil
+		}
+		var writeErr error
+		switch {
+		case semantic:
+			writeErr = writeOpenAISemanticObservedGinOutput(attemptCtx, c, time.Since(startTime), write)
+		case final:
+			writeErr = writeOpenAIFinalGinOutput(attemptCtx, c, write)
+		default:
+			writeErr = write()
+		}
+		if writeErr != nil {
+			clientDisconnected = true
+			if semantic || final {
+				outputDeliveryErr = writeErr
+			}
+			logger.L().Debug("openai responses chat fallback: client disconnected, continuing to drain upstream for billing",
+				zap.Error(writeErr),
+				zap.String("request_id", requestID),
+			)
+		}
 	}
 
 	scan := s.scanCCStream(resp, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
@@ -221,15 +275,29 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			FirstTokenMs:    scan.FirstTokenMs,
 		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
 	}
+	if outputDeliveryErr != nil {
+		return &OpenAIForwardResult{
+			RequestID: requestID, Usage: scan.Usage, Model: originalModel, BillingModel: billingModel,
+			UpstreamModel: upstreamModel, ReasoningEffort: reasoningEffort, ServiceTier: serviceTier,
+			Stream: true, Duration: time.Since(startTime), FirstTokenMs: scan.FirstTokenMs,
+		}, outputDeliveryErr
+	}
 
 	writeEvents(apicompat.FinalizeChatCompletionsResponsesStream(state))
+	if outputDeliveryErr != nil {
+		return nil, outputDeliveryErr
+	}
 	if !clientDisconnected {
-		writeStreamHeaders()
-		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
-			clientDisconnected = true
-		}
-		if !clientDisconnected {
+		if writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+			writeStreamHeaders()
+			if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+				return err
+			}
 			c.Writer.Flush()
+			return nil
+		}); writeErr != nil {
+			clientDisconnected = true
+			return nil, writeErr
 		}
 	}
 	if !scan.SawDone {

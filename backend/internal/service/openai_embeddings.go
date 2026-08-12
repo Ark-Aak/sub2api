@@ -28,7 +28,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 
 	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	if originalModel == "" {
-		writeOpenAIEmbeddingsError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
+		if writeErr := writeOpenAIEmbeddingsError(ctx, c, http.StatusBadRequest, "invalid_request_error", "model is required"); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("missing model in request")
 	}
 
@@ -101,7 +103,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
-		writeOpenAIEmbeddingsError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+		if writeErr := writeOpenAIEmbeddingsError(ctx, c, http.StatusBadGateway, "upstream_error", "Upstream request failed"); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -139,19 +143,29 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 				RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
 			}
 		}
-		writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
+		if writeErr := writeOpenAIEmbeddingsUpstreamResponse(ctx, c, resp, respBody, s.responseHeaderFilter); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
 
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
-		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
-			writeOpenAIEmbeddingsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIEmbeddingsError(ctx, c, http.StatusBadGateway, "upstream_error", "Upstream response too large"); writeErr != nil {
+				return nil, writeErr
+			}
+		} else {
+			if writeErr := writeOpenAIEmbeddingsError(ctx, c, http.StatusBadGateway, "api_error", "Failed to read upstream response"); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
 
-	writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
+	if writeErr := writeOpenAIEmbeddingsUpstreamResponse(ctx, c, resp, respBody, s.responseHeaderFilter); writeErr != nil {
+		return nil, writeErr
+	}
 
 	return &OpenAIForwardResult{
 		RequestID:     firstNonEmptyString(resp.Header.Get("x-request-id"), resp.Header.Get("request-id")),
@@ -164,31 +178,36 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	}, nil
 }
 
-func writeOpenAIEmbeddingsUpstreamResponse(c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) {
+func writeOpenAIEmbeddingsUpstreamResponse(ctx context.Context, c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) error {
 	if c == nil || resp == nil {
-		return
+		return nil
 	}
 	if c.Writer.Written() {
-		return
+		return nil
 	}
-	if resp.Header != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, filter)
-	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		c.Writer.Header().Set("Content-Type", ct)
-	} else {
-		c.Writer.Header().Set("Content-Type", "application/json")
-	}
-	c.Writer.WriteHeader(resp.StatusCode)
-	_, _ = c.Writer.Write(body)
+	return writeOpenAIFinalGinOutput(ctx, c, func() error {
+		if resp.Header != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, filter)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			c.Writer.Header().Set("Content-Type", ct)
+		} else {
+			c.Writer.Header().Set("Content-Type", "application/json")
+		}
+		c.Writer.WriteHeader(resp.StatusCode)
+		_, err := c.Writer.Write(body)
+		return err
+	})
 }
 
-func writeOpenAIEmbeddingsError(c *gin.Context, statusCode int, errType, message string) {
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
+func writeOpenAIEmbeddingsError(ctx context.Context, c *gin.Context, statusCode int, errType, message string) error {
+	return writeOpenAIFinalResponse(ctx, c, func() error {
+		return renderOpenAIFinalJSON(c, statusCode, gin.H{
+			"error": gin.H{
+				"type":    errType,
+				"message": message,
+			},
+		})
 	})
 }
 
@@ -206,7 +225,7 @@ func extractOpenAIEmbeddingsUsage(body []byte) OpenAIUsage {
 		usage.Get("completion_tokens"),
 		usage.Get("output_tokens"),
 	)
-	cacheReadTokens := openAICacheReadTokensFromUsage(usage)
+	cacheReadTokens, cacheReadTokensPresent := openAICacheReadTokensFromUsage(usage)
 	cacheCreationTokens := openAICacheCreationTokensFromUsage(usage)
 	// 多模态 embedding（如 doubao-embedding-vision）回传图文 token 拆分，
 	// 用于图文不同价计费；纯文本 embedding 该字段为 0，行为不变。
@@ -215,11 +234,12 @@ func extractOpenAIEmbeddingsUsage(body []byte) OpenAIUsage {
 		usage.Get("input_tokens_details.image_tokens"),
 	)
 	return OpenAIUsage{
-		InputTokens:              inputTokens,
-		ImageInputTokens:         imageInputTokens,
-		OutputTokens:             outputTokens,
-		CacheReadInputTokens:     cacheReadTokens,
-		CacheCreationInputTokens: cacheCreationTokens,
+		InputTokens:                 inputTokens,
+		ImageInputTokens:            imageInputTokens,
+		OutputTokens:                outputTokens,
+		CacheReadInputTokens:        cacheReadTokens,
+		CacheReadInputTokensPresent: cacheReadTokensPresent,
+		CacheCreationInputTokens:    cacheCreationTokens,
 	}
 }
 

@@ -127,6 +127,10 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	identity LiveCallIdentity,
 	userMaxConcurrency int,
 ) (*LiveCallCreated, error) {
+	// Live owns a separate long-lived call lease and duration-based terminal.
+	// Keep it on legacy admission until it implements the same per-attempt
+	// semantic callback and health-probe completion contract as HTTP forwarding.
+	ctx = WithOpenAIAdmissionPolicyDisabled(ctx)
 	if err := ValidateLiveCallRequest(request); err != nil {
 		return nil, err
 	}
@@ -177,6 +181,13 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				selection.ReleaseFunc()
 			}
 			return nil, ErrLiveConcurrencyFull
+		}
+		// Live calls have their own long-lived lease and duration-based health
+		// semantics. They must not consume the text-response circuit's sole
+		// half-open probe without a matching terminal callback.
+		if selection.HealthProbe != nil {
+			s.CancelOpenAIAccountHealthProbe(ctx, selection.HealthProbe, s.OpenAIAdmissionPolicySnapshot(ctx))
+			selection.HealthProbe = nil
 		}
 
 		account := selection.Account

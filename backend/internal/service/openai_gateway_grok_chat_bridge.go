@@ -575,7 +575,12 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 		var blocked *OpenAIFastBlockedError
 		if errors.As(policyErr, &blocked) {
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", blocked.Message)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeChatCompletionsError(c, http.StatusForbidden, "permission_error", blocked.Message)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, policyErr
 	}

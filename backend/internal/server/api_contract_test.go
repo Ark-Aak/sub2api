@@ -907,6 +907,72 @@ func TestAPIContracts(t *testing.T) {
 					"openai_fast_policy_settings": {
 						"rules": []
 					},
+					"openai_admission_policy_settings": {
+						"version": 1,
+						"mode": "off",
+						"admission": {
+							"max_reselect_attempts": 3,
+							"require_fresh_slot": true,
+							"reserve_before_forward": true,
+							"wait_strategy": "dynamic_reschedule",
+							"total_wait_timeout_ms": 45000,
+							"wait_slice_ms": 5000
+						},
+						"lease": {
+							"renew_interval_seconds": 10,
+							"operation_timeout_ms": 500,
+							"fail_closed_after_seconds": 30,
+							"upstream_drain_timeout_seconds": 30,
+							"disconnect_policy": "hold_until_upstream_drain",
+							"lease_lost_policy": "abort_before_output_drain_after_output"
+						},
+						"sticky": {
+							"min_samples": 8,
+							"sample_window": 16,
+							"sample_max_age_seconds": 1800,
+							"absolute_ttft_ms": 8000,
+							"relative_ttft_multiplier": 2,
+							"error_rate_threshold": 0.5,
+							"consecutive_slow": 3,
+							"slow_count": 5,
+							"slow_window": 8,
+							"cooldown_seconds": 300,
+							"max_cooldown_seconds": 1800,
+							"availability_fallback": true,
+							"commit_point": "first_semantic_output",
+							"mutation_mode": "versioned_cas",
+							"conflict_policy": "preserve_current"
+						},
+						"rollout": {
+							"group_allowlist": [],
+							"percentage": 0,
+							"shadow_log_sample_rate": 0.05
+						},
+						"cache_protection": {
+							"enabled": true,
+							"hot_session_min_cached_tokens": 2048,
+							"hot_session_min_cache_hit_rate": 0.25,
+							"hot_session_ttft_multiplier": 1.5,
+							"cold_migration_samples_to_skip": 1
+						},
+						"migration": {
+							"minimum_backup_residence_seconds": 300,
+							"migration_cooldown_seconds": 600,
+							"stable_backup_ttl_seconds": 1800,
+							"minimum_backup_health_samples": 4,
+							"maximum_backup_cost_multiplier": 1.25
+						},
+						"auto_rollback": {
+							"enabled": false,
+							"evaluation_window_seconds": 300,
+							"minimum_requests": 100,
+							"maximum_lease_loss_rate": 0.01,
+							"maximum_error_rate_increase": 0.05,
+							"maximum_ttft_p95_multiplier": 1.5,
+							"maximum_cache_hit_rate_drop": 0.1,
+							"maximum_upstream_cost_rate_increase": 0.2
+						}
+					},
 					"custom_menu_items": [],
 					"custom_endpoints": [],
 					"payment_enabled": false,
@@ -1212,6 +1278,72 @@ func TestAPIContracts(t *testing.T) {
 					"openai_codex_version_auto_sync_enabled": true,
 					"openai_fast_policy_settings": {
 						"rules": []
+					},
+					"openai_admission_policy_settings": {
+						"version": 1,
+						"mode": "off",
+						"admission": {
+							"max_reselect_attempts": 3,
+							"require_fresh_slot": true,
+							"reserve_before_forward": true,
+							"wait_strategy": "dynamic_reschedule",
+							"total_wait_timeout_ms": 45000,
+							"wait_slice_ms": 5000
+						},
+						"lease": {
+							"renew_interval_seconds": 10,
+							"operation_timeout_ms": 500,
+							"fail_closed_after_seconds": 30,
+							"upstream_drain_timeout_seconds": 30,
+							"disconnect_policy": "hold_until_upstream_drain",
+							"lease_lost_policy": "abort_before_output_drain_after_output"
+						},
+						"sticky": {
+							"min_samples": 8,
+							"sample_window": 16,
+							"sample_max_age_seconds": 1800,
+							"absolute_ttft_ms": 8000,
+							"relative_ttft_multiplier": 2,
+							"error_rate_threshold": 0.5,
+							"consecutive_slow": 3,
+							"slow_count": 5,
+							"slow_window": 8,
+							"cooldown_seconds": 300,
+							"max_cooldown_seconds": 1800,
+							"availability_fallback": true,
+							"commit_point": "first_semantic_output",
+							"mutation_mode": "versioned_cas",
+							"conflict_policy": "preserve_current"
+						},
+						"rollout": {
+							"group_allowlist": [],
+							"percentage": 0,
+							"shadow_log_sample_rate": 0.05
+						},
+						"cache_protection": {
+							"enabled": true,
+							"hot_session_min_cached_tokens": 2048,
+							"hot_session_min_cache_hit_rate": 0.25,
+							"hot_session_ttft_multiplier": 1.5,
+							"cold_migration_samples_to_skip": 1
+						},
+						"migration": {
+							"minimum_backup_residence_seconds": 300,
+							"migration_cooldown_seconds": 600,
+							"stable_backup_ttl_seconds": 1800,
+							"minimum_backup_health_samples": 4,
+							"maximum_backup_cost_multiplier": 1.25
+						},
+						"auto_rollback": {
+							"enabled": false,
+							"evaluation_window_seconds": 300,
+							"minimum_requests": 100,
+							"maximum_lease_loss_rate": 0.01,
+							"maximum_error_rate_increase": 0.05,
+							"maximum_ttft_p95_multiplier": 1.5,
+							"maximum_cache_hit_rate_drop": 0.1,
+							"maximum_upstream_cost_rate_increase": 0.2
+						}
 					},
 					"payment_enabled": false,
 					"payment_min_amount": 0,

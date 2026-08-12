@@ -22,11 +22,12 @@ type FrameConn interface {
 }
 
 type Usage struct {
-	InputTokens              int
-	OutputTokens             int
-	CacheCreationInputTokens int
-	CacheReadInputTokens     int
-	ImageOutputTokens        int
+	InputTokens                 int
+	OutputTokens                int
+	CacheCreationInputTokens    int
+	CacheReadInputTokens        int
+	CacheReadInputTokensPresent bool
+	ImageOutputTokens           int
 }
 
 type RelayResult struct {
@@ -44,14 +45,19 @@ type RelayResult struct {
 }
 
 type RelayTurnResult struct {
-	RequestModel          string
-	ResponseModel         string
-	ResponseModelConflict bool
-	Usage                 Usage
-	RequestID             string
-	TerminalEventType     string
-	Duration              time.Duration
-	FirstTokenMs          *int
+	RequestModel           string
+	ResponseModel          string
+	ResponseModelConflict  bool
+	Usage                  Usage
+	RequestID              string
+	TerminalEventType      string
+	Duration               time.Duration
+	FirstTokenMs           *int
+	TerminalWriteAttempted bool
+	TerminalDelivered      bool
+	TerminalWriteError     error
+	DownstreamDropped      bool
+	TerminalSemantic       bool
 }
 
 type RelayExit struct {
@@ -62,19 +68,28 @@ type RelayExit struct {
 }
 
 type RelayOptions struct {
-	WriteTimeout                    time.Duration
-	IdleTimeout                     time.Duration
-	UpstreamDrainTimeout            time.Duration
+	WriteTimeout                time.Duration
+	IdleTimeout                 time.Duration
+	UpstreamDrainTimeout        time.Duration
+	ResolveUpstreamDrainTimeout func() time.Duration
+	// PreserveLegacySemantics is resolved per logical turn. It keeps HEAD's
+	// EOF, stage, drain and duplicate/drop behavior outside active admission.
+	PreserveLegacySemantics         func() bool
 	FirstMessageType                coderws.MessageType
 	FirstMessageSent                bool
+	FirstMessageSentAt              time.Time
 	StartClientAfterFirstDownstream bool
 	OnUsageParseFailure             func(eventType string, usageRaw string)
 	OnTurnComplete                  func(turn RelayTurnResult)
 	BeforeWriteClient               func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
+	BeforeActualClientWrite         func(msgType coderws.MessageType, payload []byte) error
 	BeforeClientWrite               func(msgType coderws.MessageType, payload []byte)
 	AfterClientWrite                func(msgType coderws.MessageType, payload []byte, writeErr error)
 	BeforeRelayCancel               func(exit RelayExit)
 	ReadClientFrame                 func(ctx context.Context, clientConn FrameConn) (coderws.MessageType, []byte, error)
+	UpstreamWriteContext            func(msgType coderws.MessageType, payload []byte) context.Context
+	AfterWriteUpstream              func(msgType coderws.MessageType, payload []byte, sentAt time.Time, writeErr error)
+	IsSemanticOutput                func(payload []byte) bool
 	OnTrace                         func(event RelayTraceEvent)
 	Now                             func() time.Time
 }
@@ -98,34 +113,62 @@ type relayState struct {
 	responseConflict  bool
 	terminalEventType string
 	firstTokenMs      *int
+	turnTimingMu      sync.Mutex
 	turnTimingByID    map[string]*relayTurnTiming
+	pendingTurnTiming []*relayTurnTiming
 	activeTurn        *relayTurnTiming
+	completedIDs      map[string]struct{}
+	completedIDOrder  []string
+	terminalDelivery  atomic.Int32
+	preserveLegacy    func() bool
 }
 
 type relayExitSignal struct {
-	stage           string
-	err             error
-	graceful        bool
-	wroteDownstream bool
+	stage                   string
+	err                     error
+	graceful                bool
+	downstreamLost          bool
+	upstreamReaderContinues bool
+	wroteDownstream         bool
 }
 
 type observedUpstreamEvent struct {
 	terminal         bool
 	eventType        string
 	responseID       string
+	requestModel     string
 	usage            Usage
 	responseModel    string
 	responseConflict bool
 	duration         time.Duration
 	firstToken       *int
+	duplicate        bool
+	semantic         bool
 }
 
 type relayTurnTiming struct {
 	startAt               time.Time
+	writeStartedAt        time.Time
+	responseID            string
+	requestModel          string
 	firstTokenMs          *int
 	firstResponseModel    string
 	terminalResponseModel string
 	responseModelConflict bool
+}
+
+const relayCompletedResponseIDLimit = 256
+
+const relayUpstreamDrainTimeoutDefault = 1200 * time.Millisecond
+
+var errRelayUpstreamDrainTimeout = errors.New("upstream drain timed out before terminal event")
+var errRelayUpstreamClosedBeforeTerminal = errors.New("upstream closed before terminal event")
+
+type relayTerminalDelivery struct {
+	writeAttempted bool
+	delivered      bool
+	writeErr       error
+	dropped        bool
 }
 
 func Relay(
@@ -151,16 +194,15 @@ func Relay(
 	if writeTimeout <= 0 {
 		writeTimeout = 2 * time.Minute
 	}
-	drainTimeout := options.UpstreamDrainTimeout
-	if drainTimeout <= 0 {
-		drainTimeout = 1200 * time.Millisecond
-	}
 	firstMessageType := options.FirstMessageType
 	if firstMessageType != coderws.MessageBinary {
 		firstMessageType = coderws.MessageText
 	}
 	startAt := nowFn()
-	state := &relayState{requestModel: result.RequestModel}
+	state := &relayState{
+		requestModel:   result.RequestModel,
+		preserveLegacy: options.PreserveLegacySemantics,
+	}
 	onTrace := options.OnTrace
 
 	relayCtx, relayCancel := context.WithCancel(ctx)
@@ -172,16 +214,37 @@ func Relay(
 		lastActivity.Store(nowFn().UnixNano())
 	}
 
-	writeUpstream := func(msgType coderws.MessageType, payload []byte) error {
-		writeCtx, cancel := context.WithTimeout(relayCtx, writeTimeout)
+	writeUpstream := func(parent context.Context, msgType coderws.MessageType, payload []byte) error {
+		if parent == nil {
+			parent = relayCtx
+		}
+		writeCtx, cancel := context.WithTimeout(parent, writeTimeout)
 		defer cancel()
 		return upstreamConn.WriteFrame(writeCtx, msgType, payload)
 	}
 	writeClientFrameUpstream := func(msgType coderws.MessageType, payload []byte) error {
-		if msgType == coderws.MessageText && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
-			state.setRequestModel(strings.TrimSpace(gjson.GetBytes(payload, "model").String()))
+		if state.preserveLegacySemantics() {
+			if msgType == coderws.MessageText && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
+				state.setRequestModel(strings.TrimSpace(gjson.GetBytes(payload, "model").String()))
+			}
+			return writeUpstream(relayCtx, msgType, payload)
 		}
-		return writeUpstream(msgType, payload)
+		writeParent := relayCtx
+		stopMergedContext := func() {}
+		if options.UpstreamWriteContext != nil {
+			writeParent, stopMergedContext = mergeRelayContexts(
+				relayCtx,
+				options.UpstreamWriteContext(msgType, payload),
+			)
+		}
+		defer stopMergedContext()
+		sentAt, writeErr := writeTrackedUpstreamFrame(state, msgType, payload, nowFn, func() error {
+			return writeUpstream(writeParent, msgType, payload)
+		})
+		if options.AfterWriteUpstream != nil {
+			options.AfterWriteUpstream(msgType, payload, sentAt, writeErr)
+		}
+		return writeErr
 	}
 	writeClient := func(msgType coderws.MessageType, payload []byte) error {
 		// 下行写超时故意不挂在 relayCtx 上：coder/websocket 在已武装的 write
@@ -204,7 +267,11 @@ func Relay(
 		MessageType:  relayMessageTypeString(firstMessageType),
 	})
 
+	firstMessageSentAt := options.FirstMessageSentAt
 	if options.FirstMessageSent {
+		if firstMessageSentAt.IsZero() {
+			firstMessageSentAt = startAt
+		}
 		emitRelayTrace(onTrace, RelayTraceEvent{
 			Stage:        "write_first_message_skipped",
 			Direction:    "client_to_upstream",
@@ -212,16 +279,34 @@ func Relay(
 			PayloadBytes: len(firstClientMessage),
 		})
 	} else {
-		if err := writeUpstream(firstMessageType, firstClientMessage); err != nil {
+		var firstWriteErr error
+		if state.preserveLegacySemantics() {
+			firstWriteErr = writeUpstream(relayCtx, firstMessageType, firstClientMessage)
+			if firstWriteErr == nil {
+				firstMessageSentAt = nowFn()
+			}
+		} else {
+			firstMessageSentAt, firstWriteErr = writeTrackedUpstreamFrame(
+				state,
+				firstMessageType,
+				firstClientMessage,
+				nowFn,
+				func() error { return writeUpstream(relayCtx, firstMessageType, firstClientMessage) },
+			)
+			if options.AfterWriteUpstream != nil {
+				options.AfterWriteUpstream(firstMessageType, firstClientMessage, firstMessageSentAt, firstWriteErr)
+			}
+		}
+		if firstWriteErr != nil {
 			result.Duration = nowFn().Sub(startAt)
 			emitRelayTrace(onTrace, RelayTraceEvent{
 				Stage:        "write_first_message_failed",
 				Direction:    "client_to_upstream",
 				MessageType:  relayMessageTypeString(firstMessageType),
 				PayloadBytes: len(firstClientMessage),
-				Error:        err.Error(),
+				Error:        firstWriteErr.Error(),
 			})
-			return result, &RelayExit{Stage: "write_upstream", Err: err}
+			return result, &RelayExit{Stage: "write_upstream", Err: firstWriteErr}
 		}
 		emitRelayTrace(onTrace, RelayTraceEvent{
 			Stage:        "write_first_message_ok",
@@ -229,6 +314,9 @@ func Relay(
 			MessageType:  relayMessageTypeString(firstMessageType),
 			PayloadBytes: len(firstClientMessage),
 		})
+	}
+	if options.FirstMessageSent && !state.preserveLegacySemantics() {
+		recordSuccessfulResponseCreate(state, firstMessageType, firstClientMessage, firstMessageSentAt)
 	}
 	clientToUpstreamFrames.Add(1)
 	markActivity()
@@ -253,8 +341,10 @@ func Relay(
 		nowFn,
 		state,
 		options.OnUsageParseFailure,
+		options.IsSemanticOutput,
 		options.OnTurnComplete,
 		options.BeforeWriteClient,
+		options.BeforeActualClientWrite,
 		options.BeforeClientWrite,
 		options.AfterClientWrite,
 		func(msgType coderws.MessageType, payload []byte) {
@@ -297,16 +387,42 @@ func Relay(
 	combinedWroteDownstream := firstExit.wroteDownstream
 	secondExit := relayExitSignal{graceful: true}
 	hasSecondExit := false
+	legacySemantics := state.preserveLegacySemantics()
+	clientDisconnected := (firstExit.stage == "read_client" && firstExit.graceful) || firstExit.downstreamLost
 
-	// 客户端断开后尽力继续读取上游短窗口，捕获延迟 usage/terminal 事件用于计费。
-	if firstExit.stage == "read_client" && firstExit.graceful {
-		dropDownstreamWrites.Store(true)
-		secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+	if legacySemantics {
+		// HEAD behavior: only a graceful client read EOF enters best-effort
+		// drain, and a drain timeout is intentionally silent.
+		if firstExit.stage == "read_client" && firstExit.graceful {
+			dropDownstreamWrites.Store(true)
+			secondExit, hasSecondExit = waitRelayExit(exitCh, resolveRelayUpstreamDrainTimeout(options))
+		} else {
+			relayCancel()
+			_ = upstreamConn.Close()
+			if clientReaderStarted.Load() {
+				secondExit, hasSecondExit = waitRelayExit(exitCh, 200*time.Millisecond)
+			}
+		}
 	} else {
-		relayCancel()
-		_ = upstreamConn.Close()
-		if clientReaderStarted.Load() {
-			secondExit, hasSecondExit = waitRelayExit(exitCh, 200*time.Millisecond)
+		// A downstream read or write failure represents the same client
+		// disconnect for active admission. Keep the upstream reader alive until
+		// terminal, explicit failure, or the configured drain deadline.
+		if clientDisconnected && relayHasActiveTurn(state) {
+			dropDownstreamWrites.Store(true)
+			secondExit, hasSecondExit = waitRelayDrainExit(exitCh, resolveRelayUpstreamDrainTimeout(options))
+			if !hasSecondExit {
+				secondExit = relayExitSignal{
+					stage: "drain_timeout",
+					err:   errRelayUpstreamDrainTimeout,
+				}
+				hasSecondExit = true
+			}
+		} else {
+			relayCancel()
+			_ = upstreamConn.Close()
+			if clientReaderStarted.Load() {
+				secondExit, hasSecondExit = waitRelayExit(exitCh, 200*time.Millisecond)
+			}
 		}
 	}
 	if hasSecondExit {
@@ -327,6 +443,141 @@ func Relay(
 	result.ClientToUpstreamFrames = clientToUpstreamFrames.Load()
 	result.UpstreamToClientFrames = upstreamToClientFrames.Load()
 	result.DroppedDownstreamFrames = droppedDownstreamFrames.Load()
+	if legacySemantics {
+		return finishRelayWithLegacySemantics(clientConn, options, onTrace, result, firstExit, secondExit, hasSecondExit, combinedWroteDownstream)
+	}
+	activeTurnRemaining := relayHasActiveTurn(state)
+	if clientDisconnected && !activeTurnRemaining {
+		// A downstream write failure is still the observable relay error even
+		// when the sole upstream reader successfully drains a later terminal and
+		// settles usage. A read-side client EOF, by contrast, is a graceful
+		// disconnect once the active turn has reached terminal.
+		writeExit := relayExitSignal{}
+		hasWriteExit := false
+		if firstExit.stage == "write_client" {
+			writeExit, hasWriteExit = firstExit, true
+		} else if hasSecondExit && secondExit.stage == "write_client" {
+			writeExit, hasWriteExit = secondExit, true
+		}
+		if hasWriteExit {
+			return result, &RelayExit{
+				Stage:           writeExit.stage,
+				Err:             writeExit.err,
+				Graceful:        writeExit.graceful,
+				WroteDownstream: combinedWroteDownstream,
+			}
+		}
+		if firstExit.downstreamLost && !firstExit.graceful {
+			return result, &RelayExit{
+				Stage:           firstExit.stage,
+				Err:             firstExit.err,
+				WroteDownstream: combinedWroteDownstream,
+			}
+		}
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_client_closed",
+			Graceful:        true,
+			WroteDownstream: combinedWroteDownstream,
+		})
+		return result, nil
+	}
+	if clientDisconnected {
+		stage := "client_disconnected_before_terminal"
+		exitErr := firstExit.err
+		if hasSecondExit {
+			stage = secondExit.stage
+			exitErr = secondExit.err
+			if secondExit.stage == "read_upstream" && secondExit.graceful {
+				stage = "upstream_incomplete"
+				exitErr = errRelayUpstreamClosedBeforeTerminal
+			}
+		}
+		if exitErr == nil {
+			exitErr = errRelayUpstreamClosedBeforeTerminal
+		}
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_exit",
+			Direction:       relayDirectionFromStage(stage),
+			Graceful:        false,
+			WroteDownstream: combinedWroteDownstream,
+			Error:           relayErrorString(exitErr),
+		})
+		return result, &RelayExit{
+			Stage:           stage,
+			Err:             exitErr,
+			WroteDownstream: combinedWroteDownstream,
+		}
+	}
+	if firstExit.stage == "read_upstream" && firstExit.graceful && activeTurnRemaining {
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_exit",
+			Direction:       "upstream_to_client",
+			Graceful:        false,
+			WroteDownstream: combinedWroteDownstream,
+			Error:           errRelayUpstreamClosedBeforeTerminal.Error(),
+		})
+		return result, &RelayExit{
+			Stage:           "upstream_incomplete",
+			Err:             errRelayUpstreamClosedBeforeTerminal,
+			WroteDownstream: combinedWroteDownstream,
+		}
+	}
+	if firstExit.graceful && (!hasSecondExit || secondExit.graceful) {
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_complete",
+			Graceful:        true,
+			WroteDownstream: combinedWroteDownstream,
+		})
+		_ = clientConn.Close()
+		return result, nil
+	}
+	if !firstExit.graceful {
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_exit",
+			Direction:       relayDirectionFromStage(firstExit.stage),
+			Graceful:        false,
+			WroteDownstream: combinedWroteDownstream,
+			Error:           relayErrorString(firstExit.err),
+		})
+		return result, &RelayExit{
+			Stage:           firstExit.stage,
+			Err:             firstExit.err,
+			WroteDownstream: combinedWroteDownstream,
+		}
+	}
+	if hasSecondExit && !secondExit.graceful {
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:           "relay_exit",
+			Direction:       relayDirectionFromStage(secondExit.stage),
+			Graceful:        false,
+			WroteDownstream: combinedWroteDownstream,
+			Error:           relayErrorString(secondExit.err),
+		})
+		return result, &RelayExit{
+			Stage:           secondExit.stage,
+			Err:             secondExit.err,
+			WroteDownstream: combinedWroteDownstream,
+		}
+	}
+	emitRelayTrace(onTrace, RelayTraceEvent{
+		Stage:           "relay_complete",
+		Graceful:        true,
+		WroteDownstream: combinedWroteDownstream,
+	})
+	_ = clientConn.Close()
+	return result, nil
+}
+
+func finishRelayWithLegacySemantics(
+	clientConn FrameConn,
+	options RelayOptions,
+	onTrace func(event RelayTraceEvent),
+	result RelayResult,
+	firstExit relayExitSignal,
+	secondExit relayExitSignal,
+	hasSecondExit bool,
+	combinedWroteDownstream bool,
+) (RelayResult, *RelayExit) {
 	if options.FirstMessageSent && firstExit.stage == "read_client" && firstExit.graceful {
 		emitRelayTrace(onTrace, RelayTraceEvent{
 			Stage:           "relay_client_closed",
@@ -412,6 +663,21 @@ func Relay(
 	return result, nil
 }
 
+func resolveRelayUpstreamDrainTimeout(options RelayOptions) time.Duration {
+	timeout := options.UpstreamDrainTimeout
+	if options.ResolveUpstreamDrainTimeout != nil {
+		timeout = options.ResolveUpstreamDrainTimeout()
+	}
+	if timeout <= 0 {
+		return relayUpstreamDrainTimeoutDefault
+	}
+	return timeout
+}
+
+func (s *relayState) preserveLegacySemantics() bool {
+	return s != nil && s.preserveLegacy != nil && s.preserveLegacy()
+}
+
 func runClientToUpstream(
 	ctx context.Context,
 	clientConn FrameConn,
@@ -466,8 +732,10 @@ func runUpstreamToClient(
 	nowFn func() time.Time,
 	state *relayState,
 	onUsageParseFailure func(eventType string, usageRaw string),
+	isSemanticOutput func(payload []byte) bool,
 	onTurnComplete func(turn RelayTurnResult),
 	beforeWriteClient func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error,
+	beforeActualClientWrite func(msgType coderws.MessageType, payload []byte) error,
 	beforeClientWrite func(msgType coderws.MessageType, payload []byte),
 	afterClientWrite func(msgType coderws.MessageType, payload []byte, writeErr error),
 	afterWriteClient func(msgType coderws.MessageType, payload []byte),
@@ -497,6 +765,7 @@ func runUpstreamToClient(
 			}
 			return
 		}
+		legacySemantics := state.preserveLegacySemantics()
 		markActivity()
 		if beforeWriteClient != nil {
 			if err := beforeWriteClient(msgType, payload, wroteDownstream); err != nil {
@@ -516,14 +785,42 @@ func runUpstreamToClient(
 				return
 			}
 		}
+		terminalDelivery := false
+		if msgType == coderws.MessageText && isTerminalEvent(strings.TrimSpace(gjson.GetBytes(payload, "type").String())) {
+			state.terminalDelivery.Add(1)
+			terminalDelivery = true
+		}
+		finishTerminalDelivery := func() {
+			if terminalDelivery {
+				state.terminalDelivery.Add(-1)
+				terminalDelivery = false
+			}
+		}
 		observedEvent := observedUpstreamEvent{}
 		switch msgType {
 		case coderws.MessageText:
-			observedEvent = observeUpstreamMessage(state, payload, startAt, nowFn, onUsageParseFailure)
+			if legacySemantics {
+				observedEvent = observeUpstreamMessageLegacy(state, payload, startAt, nowFn, onUsageParseFailure)
+			} else {
+				observedEvent = observeUpstreamMessage(state, payload, startAt, nowFn, isSemanticOutput, onUsageParseFailure)
+			}
 		case coderws.MessageBinary:
 			// binary frame 直接透传，不进入 JSON 观测路径（避免无效解析开销）。
 		}
-		emitTurnComplete(onTurnComplete, state, observedEvent)
+		if !legacySemantics && observedEvent.duplicate {
+			finishTerminalDelivery()
+			emitRelayTrace(onTrace, RelayTraceEvent{
+				Stage:        "drop_duplicate_terminal",
+				Direction:    "upstream_to_client",
+				MessageType:  relayMessageTypeString(msgType),
+				PayloadBytes: len(payload),
+			})
+			markActivity()
+			continue
+		}
+		if legacySemantics && strings.TrimSpace(observedEvent.responseID) != "" {
+			emitTurnComplete(onTurnComplete, state, observedEvent, relayTerminalDelivery{})
+		}
 		if dropDownstreamWrites != nil && dropDownstreamWrites.Load() {
 			if droppedFrames != nil {
 				droppedFrames.Add(1)
@@ -535,6 +832,12 @@ func runUpstreamToClient(
 				PayloadBytes:    len(payload),
 				WroteDownstream: wroteDownstream,
 			})
+			if !legacySemantics {
+				emitTurnComplete(onTurnComplete, state, observedEvent, relayTerminalDelivery{
+					dropped: true,
+				})
+			}
+			finishTerminalDelivery()
 			if observedEvent.terminal {
 				exitCh <- relayExitSignal{
 					stage:           "drain_terminal",
@@ -546,6 +849,25 @@ func runUpstreamToClient(
 			markActivity()
 			continue
 		}
+		if !legacySemantics && beforeActualClientWrite != nil {
+			if err := beforeActualClientWrite(msgType, payload); err != nil {
+				finishTerminalDelivery()
+				emitRelayTrace(onTrace, RelayTraceEvent{
+					Stage:           "upstream_message_rejected",
+					Direction:       "upstream_to_client",
+					MessageType:     relayMessageTypeString(msgType),
+					PayloadBytes:    len(payload),
+					WroteDownstream: wroteDownstream,
+					Error:           err.Error(),
+				})
+				exitCh <- relayExitSignal{
+					stage:           "upstream_message",
+					err:             err,
+					wroteDownstream: wroteDownstream,
+				}
+				return
+			}
+		}
 		if beforeClientWrite != nil {
 			beforeClientWrite(msgType, payload)
 		}
@@ -553,7 +875,28 @@ func runUpstreamToClient(
 		if afterClientWrite != nil {
 			afterClientWrite(msgType, payload, writeErr)
 		}
+		if !legacySemantics {
+			emitTurnComplete(onTurnComplete, state, observedEvent, relayTerminalDelivery{
+				writeAttempted: observedEvent.terminal,
+				delivered:      observedEvent.terminal && writeErr == nil,
+				writeErr:       writeErr,
+			})
+		}
+		finishTerminalDelivery()
 		if writeErr != nil {
+			downstreamLost := false
+			upstreamReaderContinues := false
+			graceful := false
+			if !legacySemantics {
+				downstreamLost = isDownstreamWriteLoss(writeErr)
+				upstreamReaderContinues = downstreamLost && !observedEvent.terminal && relayHasActiveTurn(state) && dropDownstreamWrites != nil
+				graceful = isDisconnectError(writeErr)
+			}
+			if upstreamReaderContinues {
+				// Arm drop mode before publishing the disconnect so this sole
+				// upstream reader can keep draining without racing another write.
+				dropDownstreamWrites.Store(true)
+			}
 			emitRelayTrace(onTrace, RelayTraceEvent{
 				Stage:           "write_client_failed",
 				Direction:       "upstream_to_client",
@@ -562,7 +905,18 @@ func runUpstreamToClient(
 				WroteDownstream: wroteDownstream,
 				Error:           writeErr.Error(),
 			})
-			exitCh <- relayExitSignal{stage: "write_client", err: writeErr, wroteDownstream: wroteDownstream}
+			exitCh <- relayExitSignal{
+				stage:                   "write_client",
+				err:                     writeErr,
+				graceful:                graceful,
+				downstreamLost:          downstreamLost,
+				upstreamReaderContinues: upstreamReaderContinues,
+				wroteDownstream:         wroteDownstream,
+			}
+			if upstreamReaderContinues {
+				markActivity()
+				continue
+			}
 			return
 		}
 		wroteDownstream = true
@@ -573,6 +927,18 @@ func runUpstreamToClient(
 			forwardedFrames.Add(1)
 		}
 		markActivity()
+		if !legacySemantics && observedEvent.terminal && dropDownstreamWrites != nil && dropDownstreamWrites.Load() {
+			// A read-side disconnect can race with a terminal write already in
+			// progress. Publish the terminal drain outcome after that write and
+			// its completion callback finish instead of blocking for the entire
+			// drain deadline waiting for another upstream frame.
+			exitCh <- relayExitSignal{
+				stage:           "drain_terminal",
+				graceful:        true,
+				wroteDownstream: wroteDownstream,
+			}
+			return
+		}
 	}
 }
 
@@ -636,7 +1002,7 @@ func relayDirectionFromStage(stage string) string {
 	switch stage {
 	case "read_client", "write_upstream":
 		return "client_to_upstream"
-	case "read_upstream", "write_client", "drain_terminal":
+	case "read_upstream", "write_client", "drain_terminal", "upstream_incomplete", "drain_timeout":
 		return "upstream_to_client"
 	case "idle_timeout":
 		return "watchdog"
@@ -652,7 +1018,7 @@ func relayErrorString(err error) string {
 	return err.Error()
 }
 
-func observeUpstreamMessage(
+func observeUpstreamMessageLegacy(
 	state *relayState,
 	message []byte,
 	startAt time.Time,
@@ -671,12 +1037,13 @@ func observeUpstreamMessage(
 	if responseID == "" {
 		responseID = strings.TrimSpace(values[2].String())
 	}
-	// 仅 terminal 事件兜底读取顶层 id，避免把 event_id 当成 response_id 关联到 turn。
 	if responseID == "" && isTerminalEvent(eventType) {
 		responseID = strings.TrimSpace(values[3].String())
 	}
 	now := nowFn()
 
+	state.turnTimingMu.Lock()
+	defer state.turnTimingMu.Unlock()
 	if state.firstTokenMs == nil && isTokenEvent(eventType) {
 		ms := int(now.Sub(startAt).Milliseconds())
 		if ms >= 0 {
@@ -697,7 +1064,7 @@ func observeUpstreamMessage(
 	}
 	var turnTiming *relayTurnTiming
 	if responseID != "" {
-		turnTiming = openAIWSRelayGetOrInitTurnTiming(state, responseID, now)
+		turnTiming = openAIWSRelayGetOrInitTurnTimingLocked(state, responseID, now, state.currentRequestModel())
 		if turnTiming != nil && turnTiming.firstTokenMs == nil && isTokenEvent(eventType) {
 			ms := int(now.Sub(turnTiming.startAt).Milliseconds())
 			if ms >= 0 {
@@ -715,18 +1082,144 @@ func observeUpstreamMessage(
 	state.terminalEventType = eventType
 	if responseID != "" {
 		state.lastResponseID = responseID
-		if turnTiming, ok := openAIWSRelayDeleteTurnTiming(state, responseID); ok {
-			observed.responseModel = relayTurnResponseModel(&turnTiming)
-			observed.responseConflict = turnTiming.responseModelConflict
+		if completed, ok := openAIWSRelayDeleteTurnTimingLocked(state, responseID); ok {
+			observed.responseModel = relayTurnResponseModel(&completed)
+			observed.responseConflict = completed.responseModelConflict
 			state.lastResponseModel = observed.responseModel
 			state.responseConflict = observed.responseConflict
-			duration := now.Sub(turnTiming.startAt)
+			duration := now.Sub(completed.startAt)
 			if duration < 0 {
 				duration = 0
 			}
 			observed.duration = duration
-			observed.firstToken = openAIWSRelayCloneIntPtr(turnTiming.firstTokenMs)
+			observed.firstToken = openAIWSRelayCloneIntPtr(completed.firstTokenMs)
 		}
+	}
+	return observed
+}
+
+func observeUpstreamMessage(
+	state *relayState,
+	message []byte,
+	startAt time.Time,
+	nowFn func() time.Time,
+	isSemanticOutput func(payload []byte) bool,
+	onUsageParseFailure func(eventType string, usageRaw string),
+) observedUpstreamEvent {
+	if state == nil || len(message) == 0 {
+		return observedUpstreamEvent{}
+	}
+	values := gjson.GetManyBytes(message, "type", "response.id", "response_id", "id")
+	eventType := strings.TrimSpace(values[0].String())
+	if eventType == "" {
+		return observedUpstreamEvent{}
+	}
+	responseID := strings.TrimSpace(values[1].String())
+	if responseID == "" {
+		responseID = strings.TrimSpace(values[2].String())
+	}
+	// 仅 terminal 事件兜底读取顶层 id，避免把 event_id 当成 response_id 关联到 turn。
+	if responseID == "" && isTerminalEvent(eventType) {
+		responseID = strings.TrimSpace(values[3].String())
+	}
+	now := nowFn()
+
+	observed := observedUpstreamEvent{
+		terminal:   isTerminalEvent(eventType),
+		eventType:  eventType,
+		responseID: responseID,
+	}
+	messageSemantic := isSemanticOutput != nil && isSemanticOutput(message)
+	if observed.terminal {
+		observed.semantic = messageSemantic
+	}
+	requestModel := state.currentRequestModel()
+	responseModel := firstRelayResponseModel(message)
+	state.turnTimingMu.Lock()
+	if observed.terminal && responseID != "" && relayResponseIDCompletedLocked(state, responseID) {
+		observed.duplicate = true
+		state.turnTimingMu.Unlock()
+		return observed
+	}
+
+	var turnTiming *relayTurnTiming
+	if responseID != "" {
+		if observed.terminal && state.activeTurn == nil && len(state.pendingTurnTiming) == 0 {
+			turnTiming = state.turnTimingByID[responseID]
+		} else {
+			turnTiming = openAIWSRelayGetOrInitTurnTimingLocked(state, responseID, now, requestModel)
+		}
+	} else {
+		turnTiming = state.activeTurn
+		if turnTiming == nil && len(state.pendingTurnTiming) > 0 {
+			turnTiming = state.pendingTurnTiming[0]
+			state.activeTurn = turnTiming
+		}
+	}
+	if turnTiming != nil {
+		observed.requestModel = turnTiming.requestModel
+		if turnTiming.firstTokenMs == nil && !observed.terminal && (isTokenEvent(eventType) || messageSemantic) {
+			timingStart := turnTiming.startAt
+			if timingStart.IsZero() || now.Before(timingStart) {
+				timingStart = turnTiming.writeStartedAt
+			}
+			if timingStart.IsZero() {
+				timingStart = startAt
+			}
+			ms := int(now.Sub(timingStart).Milliseconds())
+			if ms >= 0 {
+				turnTiming.firstTokenMs = &ms
+			}
+		}
+	}
+	if observed.requestModel == "" {
+		observed.requestModel = requestModel
+	}
+	observeRelayTurnResponseModel(turnTiming, responseModel, observed.terminal)
+	if !observed.terminal {
+		if state.firstTokenMs == nil && turnTiming != nil && turnTiming.firstTokenMs != nil {
+			state.firstTokenMs = openAIWSRelayCloneIntPtr(turnTiming.firstTokenMs)
+		}
+		state.turnTimingMu.Unlock()
+		return observed
+	}
+	completedTiming, completed := completeRelayTurnTimingLocked(state, responseID)
+	if !completed {
+		observed.duplicate = true
+		state.turnTimingMu.Unlock()
+		return observed
+	}
+	if responseID == "" {
+		responseID = strings.TrimSpace(completedTiming.responseID)
+		observed.responseID = responseID
+	}
+	if responseID != "" {
+		rememberRelayCompletedResponseIDLocked(state, responseID)
+	}
+	state.turnTimingMu.Unlock()
+
+	observed.requestModel = completedTiming.requestModel
+	observed.responseModel = relayTurnResponseModel(&completedTiming)
+	observed.responseConflict = completedTiming.responseModelConflict
+	observed.firstToken = openAIWSRelayCloneIntPtr(completedTiming.firstTokenMs)
+	timingStart := completedTiming.startAt
+	if timingStart.IsZero() || now.Before(timingStart) {
+		timingStart = completedTiming.writeStartedAt
+	}
+	if timingStart.IsZero() {
+		timingStart = startAt
+	}
+	observed.duration = now.Sub(timingStart)
+	if observed.duration < 0 {
+		observed.duration = 0
+	}
+	observed.usage = parseUsageAndAccumulate(state, message, eventType, onUsageParseFailure)
+	state.terminalEventType = eventType
+	state.lastResponseID = responseID
+	state.lastResponseModel = observed.responseModel
+	state.responseConflict = observed.responseConflict
+	if state.firstTokenMs == nil && observed.firstToken != nil {
+		state.firstTokenMs = openAIWSRelayCloneIntPtr(observed.firstToken)
 	}
 	return observed
 }
@@ -735,27 +1228,30 @@ func emitTurnComplete(
 	onTurnComplete func(turn RelayTurnResult),
 	state *relayState,
 	observed observedUpstreamEvent,
+	delivery relayTerminalDelivery,
 ) {
-	if onTurnComplete == nil || !observed.terminal {
+	if onTurnComplete == nil || !observed.terminal || observed.duplicate {
 		return
 	}
 	responseID := strings.TrimSpace(observed.responseID)
-	if responseID == "" {
-		return
-	}
-	requestModel := ""
-	if state != nil {
+	requestModel := observed.requestModel
+	if requestModel == "" && state != nil {
 		requestModel = state.currentRequestModel()
 	}
 	onTurnComplete(RelayTurnResult{
-		RequestModel:          requestModel,
-		ResponseModel:         observed.responseModel,
-		ResponseModelConflict: observed.responseConflict,
-		Usage:                 observed.usage,
-		RequestID:             responseID,
-		TerminalEventType:     observed.eventType,
-		Duration:              observed.duration,
-		FirstTokenMs:          openAIWSRelayCloneIntPtr(observed.firstToken),
+		RequestModel:           requestModel,
+		ResponseModel:          observed.responseModel,
+		ResponseModelConflict:  observed.responseConflict,
+		Usage:                  observed.usage,
+		RequestID:              responseID,
+		TerminalEventType:      observed.eventType,
+		Duration:               observed.duration,
+		FirstTokenMs:           openAIWSRelayCloneIntPtr(observed.firstToken),
+		TerminalWriteAttempted: delivery.writeAttempted,
+		TerminalDelivered:      delivery.delivered,
+		TerminalWriteError:     delivery.writeErr,
+		DownstreamDropped:      delivery.dropped,
+		TerminalSemantic:       observed.semantic,
 	})
 }
 
@@ -806,7 +1302,137 @@ func relayTurnResponseModel(turn *relayTurnTiming) string {
 	return turn.firstResponseModel
 }
 
+func recordSuccessfulResponseCreate(
+	state *relayState,
+	msgType coderws.MessageType,
+	payload []byte,
+	sentAt time.Time,
+) {
+	model, ok := relayResponseCreateModel(state, msgType, payload)
+	if !ok || sentAt.IsZero() {
+		return
+	}
+	state.turnTimingMu.Lock()
+	timing := &relayTurnTiming{
+		startAt:      sentAt,
+		requestModel: model,
+	}
+	state.pendingTurnTiming = append(state.pendingTurnTiming, timing)
+	if state.activeTurn == nil {
+		state.activeTurn = timing
+	}
+	state.turnTimingMu.Unlock()
+	if model != "" {
+		state.setRequestModel(model)
+	}
+}
+
+// writeTrackedUpstreamFrame registers a provisional response.create before
+// the network write. The upstream reader blocks on turnTimingMu until the
+// write either commits with its actual sent timestamp or is removed. This
+// prevents an extremely fast response.created from binding a synthetic turn
+// and shifting every later turn's model/TTFT attribution by one.
+func writeTrackedUpstreamFrame(
+	state *relayState,
+	msgType coderws.MessageType,
+	payload []byte,
+	nowFn func() time.Time,
+	write func() error,
+) (time.Time, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if write == nil {
+		return time.Time{}, errors.New("upstream write callback is nil")
+	}
+	model, tracked := relayResponseCreateModel(state, msgType, payload)
+	if !tracked {
+		err := write()
+		if err != nil {
+			return time.Time{}, err
+		}
+		return nowFn(), nil
+	}
+
+	state.turnTimingMu.Lock()
+	timing := &relayTurnTiming{requestModel: model, writeStartedAt: nowFn()}
+	state.pendingTurnTiming = append(state.pendingTurnTiming, timing)
+	if state.activeTurn == nil {
+		state.activeTurn = timing
+	}
+	writeErr := write()
+	if writeErr != nil {
+		removeRelayTurnTimingLocked(state, timing)
+		state.turnTimingMu.Unlock()
+		return time.Time{}, writeErr
+	}
+	sentAt := nowFn()
+	timing.startAt = sentAt
+	if model != "" {
+		state.setRequestModel(model)
+	}
+	state.turnTimingMu.Unlock()
+	return sentAt, nil
+}
+
+func relayResponseCreateModel(state *relayState, msgType coderws.MessageType, payload []byte) (string, bool) {
+	if state == nil || msgType != coderws.MessageText {
+		return "", false
+	}
+	values := gjson.GetManyBytes(payload, "type", "model")
+	if strings.TrimSpace(values[0].String()) != "response.create" {
+		return "", false
+	}
+	model := strings.TrimSpace(values[1].String())
+	if model == "" {
+		model = state.currentRequestModel()
+	}
+	return model, true
+}
+
+func mergeRelayContexts(primary, secondary context.Context) (context.Context, func()) {
+	if primary == nil {
+		primary = context.Background()
+	}
+	if secondary == nil || secondary == primary {
+		return primary, func() {}
+	}
+	merged, cancel := context.WithCancelCause(primary)
+	stop := context.AfterFunc(secondary, func() {
+		cause := context.Cause(secondary)
+		if cause == nil {
+			cause = secondary.Err()
+		}
+		cancel(cause)
+	})
+	return merged, func() {
+		_ = stop()
+		cancel(nil)
+	}
+}
+
 func openAIWSRelayGetOrInitTurnTiming(state *relayState, responseID string, now time.Time) *relayTurnTiming {
+	if state == nil {
+		return nil
+	}
+	requestModel := state.currentRequestModel()
+	state.turnTimingMu.Lock()
+	defer state.turnTimingMu.Unlock()
+	timing := openAIWSRelayGetOrInitTurnTimingLocked(state, responseID, now, requestModel)
+	if timing == nil {
+		return nil
+	}
+	cloned := *timing
+	cloned.firstTokenMs = openAIWSRelayCloneIntPtr(timing.firstTokenMs)
+	return &cloned
+}
+
+func openAIWSRelayGetOrInitTurnTimingLocked(
+	state *relayState,
+	responseID string,
+	now time.Time,
+	requestModel string,
+) *relayTurnTiming {
 	if state == nil {
 		return nil
 	}
@@ -815,7 +1441,23 @@ func openAIWSRelayGetOrInitTurnTiming(state *relayState, responseID string, now 
 	}
 	timing, ok := state.turnTimingByID[responseID]
 	if !ok || timing == nil || timing.startAt.IsZero() {
-		timing = &relayTurnTiming{startAt: now}
+		if len(state.pendingTurnTiming) > 0 {
+			timing = state.pendingTurnTiming[0]
+			copy(state.pendingTurnTiming, state.pendingTurnTiming[1:])
+			state.pendingTurnTiming[len(state.pendingTurnTiming)-1] = nil
+			state.pendingTurnTiming = state.pendingTurnTiming[:len(state.pendingTurnTiming)-1]
+		} else {
+			timing = &relayTurnTiming{
+				startAt:      now,
+				requestModel: requestModel,
+			}
+		}
+		if timing.requestModel == "" {
+			timing.requestModel = requestModel
+		}
+		if timing.responseID == "" {
+			timing.responseID = responseID
+		}
 		state.turnTimingByID[responseID] = timing
 		state.activeTurn = timing
 		return timing
@@ -824,6 +1466,15 @@ func openAIWSRelayGetOrInitTurnTiming(state *relayState, responseID string, now 
 }
 
 func openAIWSRelayDeleteTurnTiming(state *relayState, responseID string) (relayTurnTiming, bool) {
+	if state == nil {
+		return relayTurnTiming{}, false
+	}
+	state.turnTimingMu.Lock()
+	defer state.turnTimingMu.Unlock()
+	return openAIWSRelayDeleteTurnTimingLocked(state, responseID)
+}
+
+func openAIWSRelayDeleteTurnTimingLocked(state *relayState, responseID string) (relayTurnTiming, bool) {
 	if state == nil || state.turnTimingByID == nil {
 		return relayTurnTiming{}, false
 	}
@@ -832,10 +1483,120 @@ func openAIWSRelayDeleteTurnTiming(state *relayState, responseID string) (relayT
 		return relayTurnTiming{}, false
 	}
 	delete(state.turnTimingByID, responseID)
-	if state.activeTurn == timing {
-		state.activeTurn = nil
+	removeRelayTurnTimingLocked(state, timing)
+	completed := *timing
+	completed.firstTokenMs = openAIWSRelayCloneIntPtr(timing.firstTokenMs)
+	return completed, true
+}
+
+func completeRelayTurnTimingLocked(state *relayState, responseID string) (relayTurnTiming, bool) {
+	if state == nil {
+		return relayTurnTiming{}, false
 	}
-	return *timing, true
+	var timing *relayTurnTiming
+	if responseID != "" {
+		if state.turnTimingByID != nil {
+			timing = state.turnTimingByID[responseID]
+		}
+		if timing == nil {
+			return relayTurnTiming{}, false
+		}
+	} else {
+		timing = state.activeTurn
+		if timing == nil && len(state.pendingTurnTiming) > 0 {
+			timing = state.pendingTurnTiming[0]
+		}
+	}
+	if timing == nil {
+		return relayTurnTiming{}, false
+	}
+	for id, candidate := range state.turnTimingByID {
+		if candidate == timing {
+			rememberRelayCompletedResponseIDLocked(state, id)
+			delete(state.turnTimingByID, id)
+		}
+	}
+	removeRelayTurnTimingLocked(state, timing)
+	completed := *timing
+	completed.firstTokenMs = openAIWSRelayCloneIntPtr(timing.firstTokenMs)
+	return completed, true
+}
+
+func removeRelayTurnTimingLocked(state *relayState, timing *relayTurnTiming) {
+	if state == nil || timing == nil {
+		return
+	}
+	for index, candidate := range state.pendingTurnTiming {
+		if candidate != timing {
+			continue
+		}
+		copy(state.pendingTurnTiming[index:], state.pendingTurnTiming[index+1:])
+		last := len(state.pendingTurnTiming) - 1
+		state.pendingTurnTiming[last] = nil
+		state.pendingTurnTiming = state.pendingTurnTiming[:last]
+		break
+	}
+	if state.activeTurn == timing {
+		state.activeTurn = openAIWSRelayNextActiveTurnTimingLocked(state)
+	}
+}
+
+func relayResponseIDCompletedLocked(state *relayState, responseID string) bool {
+	if state == nil || responseID == "" || state.completedIDs == nil {
+		return false
+	}
+	_, completed := state.completedIDs[responseID]
+	return completed
+}
+
+func rememberRelayCompletedResponseIDLocked(state *relayState, responseID string) {
+	if state == nil || responseID == "" || relayResponseIDCompletedLocked(state, responseID) {
+		return
+	}
+	if state.completedIDs == nil {
+		state.completedIDs = make(map[string]struct{}, relayCompletedResponseIDLimit)
+	}
+	state.completedIDs[responseID] = struct{}{}
+	state.completedIDOrder = append(state.completedIDOrder, responseID)
+	if len(state.completedIDOrder) <= relayCompletedResponseIDLimit {
+		return
+	}
+	oldest := state.completedIDOrder[0]
+	copy(state.completedIDOrder, state.completedIDOrder[1:])
+	state.completedIDOrder[len(state.completedIDOrder)-1] = ""
+	state.completedIDOrder = state.completedIDOrder[:len(state.completedIDOrder)-1]
+	delete(state.completedIDs, oldest)
+}
+
+func relayHasActiveTurn(state *relayState) bool {
+	if state == nil {
+		return false
+	}
+	if state.terminalDelivery.Load() > 0 {
+		return true
+	}
+	state.turnTimingMu.Lock()
+	defer state.turnTimingMu.Unlock()
+	return state.activeTurn != nil || len(state.pendingTurnTiming) > 0 || len(state.turnTimingByID) > 0
+}
+
+func openAIWSRelayNextActiveTurnTimingLocked(state *relayState) *relayTurnTiming {
+	if state == nil {
+		return nil
+	}
+	if len(state.pendingTurnTiming) > 0 {
+		return state.pendingTurnTiming[0]
+	}
+	var earliest *relayTurnTiming
+	for _, timing := range state.turnTimingByID {
+		if timing == nil {
+			continue
+		}
+		if earliest == nil || timing.startAt.Before(earliest.startAt) {
+			earliest = timing
+		}
+	}
+	return earliest
 }
 
 func openAIWSRelayCloneIntPtr(v *int) *int {
@@ -897,17 +1658,19 @@ func parseUsageAndAccumulate(
 		return Usage{}
 	}
 	parsedUsage := Usage{
-		InputTokens:              inputTokens,
-		OutputTokens:             outputTokens,
-		CacheCreationInputTokens: openAICacheCreationTokensFromUsage(usageResult),
-		CacheReadInputTokens:     cachedTokens,
-		ImageOutputTokens:        int(imageTokens),
+		InputTokens:                 inputTokens,
+		OutputTokens:                outputTokens,
+		CacheCreationInputTokens:    openAICacheCreationTokensFromUsage(usageResult),
+		CacheReadInputTokens:        cachedTokens,
+		CacheReadInputTokensPresent: cachedResult.Exists(),
+		ImageOutputTokens:           int(imageTokens),
 	}
 
 	state.usage.InputTokens += parsedUsage.InputTokens
 	state.usage.OutputTokens += parsedUsage.OutputTokens
 	state.usage.CacheCreationInputTokens += parsedUsage.CacheCreationInputTokens
 	state.usage.CacheReadInputTokens += parsedUsage.CacheReadInputTokens
+	state.usage.CacheReadInputTokensPresent = state.usage.CacheReadInputTokensPresent || parsedUsage.CacheReadInputTokensPresent
 	state.usage.ImageOutputTokens += parsedUsage.ImageOutputTokens
 	return parsedUsage
 }
@@ -1004,6 +1767,10 @@ func isDisconnectError(err error) bool {
 		strings.Contains(message, "broken pipe")
 }
 
+func isDownstreamWriteLoss(err error) bool {
+	return isDisconnectError(err) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func isTerminalEvent(eventType string) bool {
 	switch eventType {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
@@ -1027,6 +1794,8 @@ func isTokenEvent(eventType string) bool {
 		return false
 	}
 	switch eventType {
+	case "response.image_generation_call.partial_image", "image_generation.partial_image", "image_edit.partial_image":
+		return true
 	case "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done":
 		return false
 	}
@@ -1039,7 +1808,7 @@ func isTokenEvent(eventType string) bool {
 	if strings.HasPrefix(eventType, "response.output") {
 		return true
 	}
-	return eventType == "response.completed" || eventType == "response.done"
+	return false
 }
 
 func minDuration(a, b time.Duration) time.Duration {
@@ -1064,5 +1833,27 @@ func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration) (relayE
 		return sig, true
 	case <-time.After(timeout):
 		return relayExitSignal{}, false
+	}
+}
+
+func waitRelayDrainExit(exitCh <-chan relayExitSignal, timeout time.Duration) (relayExitSignal, bool) {
+	if timeout <= 0 {
+		timeout = 200 * time.Millisecond
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case sig := <-exitCh:
+			// Both relay directions may report the same downstream disconnect.
+			// Keep waiting for the upstream-owned outcome that decides billing.
+			if (sig.stage == "read_client" && sig.graceful) ||
+				(sig.stage == "write_client" && sig.downstreamLost && sig.upstreamReaderContinues) {
+				continue
+			}
+			return sig, true
+		case <-timer.C:
+			return relayExitSignal{}, false
+		}
 	}
 }

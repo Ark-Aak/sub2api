@@ -199,6 +199,9 @@ const (
 
 	// 面板 API 限流设置（JSON：PanelRateLimitSettings）
 	SettingKeyPanelRateLimitSettings = "panel_rate_limit_settings"
+	// SettingKeyAccountQuotaEstimateSettings stores the configurable USD thresholds used
+	// to classify estimated OpenAI OAuth weekly quotas on the account management page.
+	SettingKeyAccountQuotaEstimateSettings = "account_quota_estimate_settings"
 
 	// 操作审计日志设置
 	SettingKeyAuditLogRetentionDays = "audit_log_retention_days" // 审计日志保留天数（<=0 永久保留），默认 180
@@ -461,6 +464,9 @@ const (
 	// targets OpenAI's body-level service_tier field instead of Claude's
 	// anthropic-beta header.
 	SettingKeyOpenAIFastPolicySettings = "openai_fast_policy_settings"
+	// SettingKeyOpenAIAdmissionPolicySettings stores the versioned admission,
+	// renewable-lease, and sticky-commit policy envelope.
+	SettingKeyOpenAIAdmissionPolicySettings = "openai_admission_policy_settings"
 
 	// =========================
 	// Claude Code Version Check

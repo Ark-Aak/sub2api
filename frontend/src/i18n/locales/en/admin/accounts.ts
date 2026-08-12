@@ -174,6 +174,25 @@ export default {
         hint: 'Displayed as "group / base score / sticky bonus". The base score is computed within the current filtered candidate set and includes priority, load, queue depth, error rate, first-token latency, reset window, quota headroom, billing rate, and related factors. The sticky bonus applies only when sticky weighting is enabled for previous_response_id or session_hash. Higher scores are preferred.'
       },
       usageWindowsHint: '"5h / 7d" are the upstream account\'s official rolling usage windows (e.g. OpenAI ChatGPT, Claude). They are imposed by the upstream provider on the account itself — not configured by sub2api, and unrelated to the models you map. Usage resets automatically once each window rolls over, and the limit cannot be lifted from within sub2api.',
+      quotaEstimate: {
+        settingsEntry: 'Weekly Quota Estimate',
+        settingsTitle: 'Weekly Quota Estimate',
+        settingsDescription: 'The estimate is shown only for OpenAI OAuth accounts with both a 7-day utilization value and a positive account-billed cost sample. Accounts without a valid sample are not classified.',
+        formula: 'Estimated weekly quota = 7d account-billed cost ÷ (current 7d utilization ÷ 100)',
+        estimatedWeeklyQuota: 'Est. weekly quota ${amount}',
+        poor: 'Poor',
+        good: 'Good',
+        lowThreshold: 'Poor-quality threshold',
+        lowThresholdHint: 'Estimates strictly below this value are labeled Poor.',
+        highThreshold: 'Good-quality threshold',
+        highThresholdHint: 'Estimates strictly above this value are labeled Good.',
+        invalidThreshold: 'Enter valid USD amounts greater than or equal to 0.',
+        thresholdOrderError: 'The poor-quality threshold must be lower than the good-quality threshold.',
+        loadFailed: 'Failed to load weekly quota estimate thresholds. The editor was not opened; retry to load the current values.',
+        saving: 'Saving...',
+        saveSuccess: 'Weekly quota estimate thresholds updated',
+        saveFailed: 'Failed to save weekly quota estimate thresholds'
+      },
       ollamaCloud: {
         title: 'Ollama Cloud usage',
         sessionSecurityHint: 'The browser session is encrypted at rest and sent only to the fixed official settings URL.',

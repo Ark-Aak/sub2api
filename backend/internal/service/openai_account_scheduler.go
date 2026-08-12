@@ -32,6 +32,7 @@ const (
 	// ponytail: cap probes added when cost ordering expands configured Top-K;
 	// use bulk acquisition if a measured workload needs a higher ceiling.
 	openAIAccountSelectionProbeLimit = 64
+	openAIMigrationHealthReadLimit   = 32
 )
 
 const (
@@ -67,23 +68,27 @@ var openAIAdvancedSchedulerSettingCache atomic.Value // *cachedOpenAIAdvancedSch
 var openAIAdvancedSchedulerSettingSF singleflight.Group
 
 type OpenAIAccountScheduleRequest struct {
-	GroupID                 *int64
-	Platform                string
-	SessionHash             string
-	StickyAccountID         int64
-	StickyPreviousAccountID int64
-	StickyWeighted          bool
-	SubscriptionPriority    bool
-	PreserveStickyBinding   bool
-	PreviousResponseID      string
-	PreviousResponseCanMove bool
-	UseUpstreamTokenCost    bool
-	RequestedModel          string
-	RequiredTransport       OpenAIUpstreamTransport
-	RequiredCapability      OpenAIEndpointCapability
-	RequiredImageCapability OpenAIImagesCapability
-	RequireCompact          bool
-	ExcludedIDs             map[int64]struct{}
+	GroupID                        *int64
+	Platform                       string
+	SessionHash                    string
+	StickyAccountID                int64
+	StickyPreviousAccountID        int64
+	StickyWeighted                 bool
+	SubscriptionPriority           bool
+	PreserveStickyBinding          bool
+	PreviousResponseID             string
+	PreviousResponseCanMove        bool
+	UseUpstreamTokenCost           bool
+	RequestedModel                 string
+	RequiredTransport              OpenAIUpstreamTransport
+	RequiredCapability             OpenAIEndpointCapability
+	RequiredImageCapability        OpenAIImagesCapability
+	RequireCompact                 bool
+	ExcludedIDs                    map[int64]struct{}
+	MigrationSourceAccountID       int64
+	MigrationSourceBindingRevision int64
+	MigrationPreferredBackupID     int64
+	MigrationCostOverflowIDs       map[int64]struct{}
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -290,10 +295,21 @@ type defaultOpenAIAccountScheduler struct {
 }
 
 type openAISelectionProbeBudget struct {
-	acquires  int
-	rechecks  int
-	attempted map[int64]struct{}
-	limited   bool
+	acquires            int
+	rechecks            int
+	attempted           map[int64]struct{}
+	limited             bool
+	migrationCandidates map[int64]openAIAccountCandidateScore
+	migration           openAIMigrationBackupAttempt
+}
+
+type openAIMigrationBackupAttempt struct {
+	claimAttempted    bool
+	coordinated       bool
+	winnerID          int64
+	stateRevision     int64
+	replacementNeeded bool
+	replacementCount  int
 }
 
 func newOpenAISelectionProbeBudget() *openAISelectionProbeBudget {
@@ -350,10 +366,68 @@ func (b *openAISelectionProbeBudget) wasAttempted(accountID int64) bool {
 	return ok
 }
 
+func (b *openAISelectionProbeBudget) registerMigrationCandidates(
+	accounts []*Account,
+	loadMap map[int64]*AccountLoadInfo,
+) {
+	if b == nil {
+		return
+	}
+	if b.migrationCandidates == nil {
+		b.migrationCandidates = make(map[int64]openAIAccountCandidateScore, len(accounts))
+	}
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		loadInfo, loadKnown := loadMap[account.ID]
+		if loadInfo == nil {
+			loadInfo = &AccountLoadInfo{AccountID: account.ID}
+			loadKnown = false
+		}
+		b.migrationCandidates[account.ID] = openAIAccountCandidateScore{
+			account:   account,
+			loadInfo:  loadInfo,
+			loadKnown: loadKnown,
+		}
+	}
+}
+
+func (b *openAISelectionProbeBudget) migrationCandidateByID(
+	accountID int64,
+	selectionOrder []openAIAccountCandidateScore,
+) (openAIAccountCandidateScore, bool) {
+	if accountID <= 0 {
+		return openAIAccountCandidateScore{}, false
+	}
+	for _, candidate := range selectionOrder {
+		if candidate.account != nil && candidate.account.ID == accountID {
+			return candidate, true
+		}
+	}
+	if b == nil || b.migrationCandidates == nil {
+		return openAIAccountCandidateScore{}, false
+	}
+	candidate, found := b.migrationCandidates[accountID]
+	return candidate, found && candidate.account != nil
+}
+
 type openAIStickyEscapeConfig struct {
 	enabled   bool
 	ttftMs    float64
 	errorRate float64
+}
+
+func excludeEscapedOpenAIStickyAccount(req *OpenAIAccountScheduleRequest) {
+	if req == nil || req.StickyAccountID <= 0 {
+		return
+	}
+	excludedIDs := cloneExcludedAccountIDs(req.ExcludedIDs)
+	if excludedIDs == nil {
+		excludedIDs = make(map[int64]struct{}, 1)
+	}
+	excludedIDs[req.StickyAccountID] = struct{}{}
+	req.ExcludedIDs = excludedIDs
 }
 
 func newDefaultOpenAIAccountScheduler(service *OpenAIGatewayService, stats *openAIAccountRuntimeStats) OpenAIAccountScheduler {
@@ -393,7 +467,8 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
-			if !s.isAccountTransportCompatible(selection.Account, req.RequiredTransport) {
+			if !s.isAccountTransportCompatible(selection.Account, req.RequiredTransport) ||
+				!accountSupportsOpenAICapabilities(selection.Account, req.RequiredCapability, req.RequiredImageCapability) {
 				if selection.ReleaseFunc != nil {
 					selection.ReleaseFunc()
 				}
@@ -426,6 +501,72 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if escapedSticky {
 			req.PreserveStickyBinding = true
+			excludeEscapedOpenAIStickyAccount(&req)
+			policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+			if policy.Mode == OpenAIAdmissionPolicyModeActive {
+				req.MigrationSourceAccountID = req.StickyAccountID
+				if state, found := s.service.getOpenAIStickyMigrationState(ctx, req.GroupID, req.SessionHash); found &&
+					state.PreferredSourceAccountID == req.MigrationSourceAccountID &&
+					time.Now().UnixMilli() < state.PreferredBackupUntilMilli {
+					req.MigrationPreferredBackupID = state.PreferredBackupAccountID
+				}
+			}
+		}
+	} else if req.StickyAccountID > 0 {
+		account, accountErr := s.service.getSchedulableAccount(ctx, req.StickyAccountID)
+		if accountErr == nil && account != nil {
+			policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+			blocked, waitingForProbe := s.service.openAIAccountHealthCircuitBlocks(ctx, req, account)
+			escape := blocked
+			if !blocked && !waitingForProbe {
+				healthDecision := s.service.assessOpenAIStickyHealth(ctx, req, account, policy)
+				if healthDecision.SourceChanged() {
+					return nil, decision, ErrOpenAIStickyMigrationSourceChanged
+				}
+				if healthDecision.Assessment.Unhealthy {
+					slog.Info("weighted_sticky_health_escape_evaluated",
+						"account_id", account.ID,
+						"mode", policy.Mode,
+						"reason", healthDecision.Assessment.Reason,
+						"hot_session", healthDecision.HotSession,
+						"cache_telemetry_known", healthDecision.CacheTelemetryKnown,
+						"cache_telemetry_grace", healthDecision.CacheTelemetryGrace,
+						"migration_blocked", healthDecision.MigrationBlocked)
+					if policy.Mode == OpenAIAdmissionPolicyModeActive && !healthDecision.MigrationBlocked {
+						if openAIStickyHealthUsesGlobalCircuit(policy, healthDecision.Assessment.Reason) {
+							_ = s.service.tripOpenAIAccountHealthCircuit(ctx, account.ID, healthDecision.Cohort, healthDecision.Assessment.HealthRevision, policy)
+							escape = true
+						} else if openAIStickyHealthUsesSessionMigration(policy, healthDecision.Assessment.Reason) {
+							escape = true
+						}
+					}
+				}
+			}
+			if policy.Mode != OpenAIAdmissionPolicyModeActive {
+				escapeCfg := s.service.openAIStickyEscapeConfig()
+				if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(account.ID, escapeCfg); shouldEscape {
+					slog.Info("sticky_escape_triggered",
+						"account_id", account.ID,
+						"reason", reason,
+						"error_rate", errorRate,
+						"ttft", ttft,
+						"weighted", true,
+					)
+					escape = true
+				}
+			}
+			if escape {
+				req.PreserveStickyBinding = true
+				excludeEscapedOpenAIStickyAccount(&req)
+				if policy.Mode == OpenAIAdmissionPolicyModeActive {
+					req.MigrationSourceAccountID = req.StickyAccountID
+					if state, found := s.service.getOpenAIStickyMigrationState(ctx, req.GroupID, req.SessionHash); found &&
+						state.PreferredSourceAccountID == req.MigrationSourceAccountID && time.Now().UnixMilli() < state.PreferredBackupUntilMilli {
+						req.MigrationPreferredBackupID = state.PreferredBackupAccountID
+					}
+				}
+				req.StickyAccountID = 0
+			}
 		}
 	}
 
@@ -499,8 +640,54 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, sessionHash)
 		return nil, false, nil
 	}
+	policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+	permit, healthProbe := s.service.acquireOpenAIAccountHealthPermit(ctx, req, account)
+	if !permit {
+		slog.Info("sticky_health_circuit_blocked", "account_id", accountID)
+		return nil, true, nil
+	}
+	if healthProbe == nil {
+		healthDecision := s.service.assessOpenAIStickyHealth(ctx, req, account, policy)
+		if healthDecision.SourceChanged() {
+			return nil, false, ErrOpenAIStickyMigrationSourceChanged
+		}
+		if healthDecision.Assessment.Unhealthy {
+			if policy.Mode != OpenAIAdmissionPolicyModeShadow || openAIAdmissionShadowLogSampled(
+				policy,
+				req.GroupID,
+				req.SessionHash,
+				accountID,
+				healthDecision.Assessment.HealthRevision,
+			) {
+				slog.Info("sticky_health_escape_evaluated",
+					"account_id", accountID,
+					"mode", policy.Mode,
+					"reason", healthDecision.Assessment.Reason,
+					"sample_count", healthDecision.Assessment.SampleCount,
+					"slow_count", healthDecision.Assessment.SlowCount,
+					"error_rate", healthDecision.Assessment.ErrorRate,
+					"ttft_threshold_ms", healthDecision.Assessment.TTFTThresholdMS,
+					"peer_median_ttft_ms", healthDecision.Assessment.PeerMedianTTFT,
+					"hot_session", healthDecision.HotSession,
+					"cache_telemetry_known", healthDecision.CacheTelemetryKnown,
+					"cache_telemetry_grace", healthDecision.CacheTelemetryGrace,
+					"migration_blocked", healthDecision.MigrationBlocked,
+				)
+			}
+			if policy.Mode == OpenAIAdmissionPolicyModeActive && !healthDecision.MigrationBlocked {
+				if openAIStickyHealthUsesGlobalCircuit(policy, healthDecision.Assessment.Reason) {
+					_ = s.service.tripOpenAIAccountHealthCircuit(ctx, accountID, healthDecision.Cohort, healthDecision.Assessment.HealthRevision, policy)
+					return nil, true, nil
+				}
+				if openAIStickyHealthUsesSessionMigration(policy, healthDecision.Assessment.Reason) {
+					return nil, true, nil
+				}
+			}
+		}
+	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
-	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape {
+	legacyEscapeEnabled := policy.Mode != OpenAIAdmissionPolicyModeActive && escapeCfg.enabled
+	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, openAIStickyEscapeConfig{enabled: legacyEscapeEnabled, ttftMs: escapeCfg.ttftMs, errorRate: escapeCfg.errorRate}); shouldEscape {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
@@ -513,16 +700,22 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if acquireErr == nil && result != nil && result.Acquired {
 		_ = s.service.refreshStickySessionTTL(ctx, req.GroupID, sessionHash, s.service.openAIWSSessionStickyTTL())
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     account,
-			Acquired:    true,
-			ReleaseFunc: result.ReleaseFunc,
+			Account:       account,
+			Acquired:      true,
+			ReleaseFunc:   result.ReleaseFunc,
+			UpstreamLease: result.UpstreamLease,
+			HealthProbe:   healthProbe,
 		}), false, nil
+	}
+	if healthProbe != nil {
+		s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, policy)
+		return nil, true, acquireErr
 	}
 
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
-		if escapeCfg.enabled && acquireErr == nil && result != nil && !result.Acquired {
+		if legacyEscapeEnabled && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
@@ -587,14 +780,17 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 }
 
 type openAIAccountCandidateScore struct {
-	account   *Account
-	loadInfo  *AccountLoadInfo
-	loadKnown bool
-	score     float64
-	priority  int
-	errorRate float64
-	ttft      float64
-	hasTTFT   bool
+	account               *Account
+	loadInfo              *AccountLoadInfo
+	loadKnown             bool
+	score                 float64
+	priority              int
+	errorRate             float64
+	ttft                  float64
+	hasTTFT               bool
+	backupHealthSamples   int
+	backupKnownHealthy    bool
+	migrationCostOverflow bool
 }
 
 type openAIAccountCandidateHeap []openAIAccountCandidateScore
@@ -795,6 +991,8 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	filtered []*Account,
 	loadMap map[int64]*AccountLoadInfo,
 ) openAIAccountLoadPlan {
+	policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+	migrationRoutingActive := openAIMigrationRoutingActive(req, policy)
 	allCandidates := make([]openAIAccountCandidateScore, 0, len(filtered))
 	for _, account := range filtered {
 		loadInfo, loadKnown := loadMap[account.ID]
@@ -806,14 +1004,20 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		if s.stats != nil {
 			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
 		}
-		allCandidates = append(allCandidates, openAIAccountCandidateScore{
+		candidate := openAIAccountCandidateScore{
 			account:   account,
 			loadInfo:  loadInfo,
 			loadKnown: loadKnown,
 			errorRate: errorRate,
 			ttft:      ttft,
 			hasTTFT:   hasTTFT,
-		})
+		}
+		if migrationRoutingActive {
+			if _, overflow := req.MigrationCostOverflowIDs[account.ID]; overflow {
+				candidate.migrationCostOverflow = true
+			}
+		}
+		allCandidates = append(allCandidates, candidate)
 	}
 
 	candidates := allCandidates
@@ -834,6 +1038,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		candidates:                candidates,
 		staleSnapshotCompactRetry: staleSnapshotCompactRetry,
 		candidateCount:            len(candidates),
+		includeOverflowFallback:   migrationRoutingActive,
 	}
 	if len(candidates) == 0 {
 		plan.selectionOrder = s.buildOpenAISelectionOrder(req, plan)
@@ -970,6 +1175,68 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			}
 		}
 	}
+	if migrationRoutingActive {
+		baselineCandidates := selectTopKOpenAICandidates(candidates, openAIMigrationHealthReadLimit)
+		selectedCandidates := make([]openAIAccountCandidateScore, 0, openAIMigrationHealthReadLimit)
+		selectedAccountIDs := make(map[int64]struct{}, openAIMigrationHealthReadLimit)
+		appendSelected := func(candidate openAIAccountCandidateScore) {
+			if candidate.account == nil || len(selectedCandidates) >= openAIMigrationHealthReadLimit {
+				return
+			}
+			if _, exists := selectedAccountIDs[candidate.account.ID]; exists {
+				return
+			}
+			selectedAccountIDs[candidate.account.ID] = struct{}{}
+			selectedCandidates = append(selectedCandidates, candidate)
+		}
+
+		if req.MigrationPreferredBackupID > 0 {
+			for _, candidate := range candidates {
+				if candidate.account != nil && candidate.account.ID == req.MigrationPreferredBackupID {
+					appendSelected(candidate)
+					break
+				}
+			}
+		}
+		for _, candidate := range baselineCandidates {
+			appendSelected(candidate)
+		}
+
+		accountIDsByCohort := make(map[string][]int64, len(selectedCandidates))
+		cohortOrder := make([]string, 0, len(selectedCandidates))
+		for _, candidate := range selectedCandidates {
+			cohort := openAIAccountHealthCohortForScheduleRequest(req, candidate.account)
+			if _, exists := accountIDsByCohort[cohort]; !exists {
+				cohortOrder = append(cohortOrder, cohort)
+			}
+			accountIDsByCohort[cohort] = append(accountIDsByCohort[cohort], candidate.account.ID)
+		}
+
+		migrationHealthWindows := make(map[int64]OpenAIAccountHealthWindow, len(selectedCandidates))
+		for _, cohort := range cohortOrder {
+			accountIDs := accountIDsByCohort[cohort]
+			windows, _ := s.service.GetOpenAIAccountHealthBatch(ctx, accountIDs, cohort)
+			for _, accountID := range accountIDs {
+				if window, found := windows[accountID]; found {
+					migrationHealthWindows[accountID] = window
+				}
+			}
+		}
+
+		healthAssessmentNow := time.Now()
+		for index := range candidates {
+			candidate := &candidates[index]
+			window, found := migrationHealthWindows[candidate.account.ID]
+			if !found {
+				continue
+			}
+			fresh := freshOpenAIHealthSamples(window.Samples, time.Duration(policy.Sticky.SampleMaxAgeSeconds)*time.Second, healthAssessmentNow)
+			candidate.backupHealthSamples = len(fresh)
+			if assessment, known := assessOpenAIBackupAccountHealth(window, policy, healthAssessmentNow); known {
+				candidate.backupKnownHealthy = !assessment.Unhealthy
+			}
+		}
+	}
 	plan.candidates = candidates
 
 	plan.topK = s.service.openAIWSLBTopKForRequest(ctx)
@@ -1101,6 +1368,87 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrder(
 	return s.tryAcquireOpenAISelectionOrderWithBudget(ctx, req, selectionOrder, budget)
 }
 
+func (s *defaultOpenAIAccountScheduler) coordinateOpenAIMigrationBackup(
+	ctx context.Context,
+	req OpenAIAccountScheduleRequest,
+	proposedAccountID int64,
+	budget *openAISelectionProbeBudget,
+) (OpenAIStickyPreferredBackupClaim, error) {
+	if !openAIMigrationRoutingActive(req, s.service.OpenAIAdmissionPolicySnapshot(ctx)) {
+		return OpenAIStickyPreferredBackupClaim{WinnerID: proposedAccountID}, nil
+	}
+	if budget == nil || proposedAccountID <= 0 {
+		return OpenAIStickyPreferredBackupClaim{}, ErrOpenAIStickyMigrationInvalid
+	}
+	state := &budget.migration
+	if state.replacementNeeded {
+		if state.replacementCount >= 1 || !state.coordinated || state.winnerID <= 0 || state.stateRevision <= 0 {
+			return OpenAIStickyPreferredBackupClaim{}, ErrNoAvailableAccounts
+		}
+		expected := OpenAIStickyPreferredBackupClaim{
+			WinnerID:      state.winnerID,
+			StateRevision: state.stateRevision,
+		}
+		claim, replaced, err := s.service.replaceOpenAIStickyPreferredBackup(ctx, req, expected, proposedAccountID)
+		if err != nil {
+			return OpenAIStickyPreferredBackupClaim{}, err
+		}
+		// Cache-usage/cold-sample writers also advance the migration state's
+		// general revision. If such a writer raced this replacement without
+		// changing the preferred backup, refresh the CAS token and retry once.
+		// A different winner means another scheduler already replaced it and must
+		// be accepted. The single retry is deliberately bounded so a hot source
+		// cannot turn selection into an unbounded CAS loop.
+		if !replaced && claim.WinnerID == expected.WinnerID && claim.StateRevision > expected.StateRevision {
+			claim, _, err = s.service.replaceOpenAIStickyPreferredBackup(ctx, req, claim, proposedAccountID)
+			if err != nil {
+				return OpenAIStickyPreferredBackupClaim{}, err
+			}
+		}
+		state.replacementCount++
+		state.replacementNeeded = false
+		state.coordinated = claim.WinnerID > 0
+		state.winnerID = claim.WinnerID
+		state.stateRevision = claim.StateRevision
+		return claim, nil
+	}
+	if state.coordinated {
+		return OpenAIStickyPreferredBackupClaim{WinnerID: state.winnerID, StateRevision: state.stateRevision}, nil
+	}
+	if state.claimAttempted {
+		return OpenAIStickyPreferredBackupClaim{}, ErrNoAvailableAccounts
+	}
+	state.claimAttempted = true
+	claim, err := s.service.claimOpenAIStickyPreferredBackup(ctx, req, proposedAccountID)
+	if err != nil {
+		return OpenAIStickyPreferredBackupClaim{}, err
+	}
+	if claim.WinnerID <= 0 {
+		return OpenAIStickyPreferredBackupClaim{}, ErrOpenAIStickyMigrationCorrupt
+	}
+	state.coordinated = true
+	state.winnerID = claim.WinnerID
+	state.stateRevision = claim.StateRevision
+	return claim, nil
+}
+
+func markOpenAIMigrationWinnerHardInvalid(budget *openAISelectionProbeBudget) bool {
+	if budget == nil || !budget.migration.coordinated || budget.migration.replacementNeeded ||
+		budget.migration.replacementCount >= 1 || budget.migration.stateRevision <= 0 {
+		return false
+	}
+	budget.migration.replacementNeeded = true
+	return true
+}
+
+func openAIMigrationWinnerExcluded(req OpenAIAccountScheduleRequest, accountID int64) bool {
+	if accountID <= 0 || req.ExcludedIDs == nil {
+		return false
+	}
+	_, excluded := req.ExcludedIDs[accountID]
+	return excluded
+}
+
 func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
@@ -1108,6 +1456,8 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 	budget *openAISelectionProbeBudget,
 ) (*AccountSelectionResult, bool, error) {
 	compactBlocked := false
+	policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+	migrationActive := openAIMigrationRoutingActive(req, policy)
 	release := func(result *AcquireResult) {
 		if result != nil && result.ReleaseFunc != nil {
 			result.ReleaseFunc()
@@ -1118,39 +1468,162 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if candidate.account == nil {
 			continue
 		}
-		if candidate.loadKnown && candidate.account.Concurrency > 0 &&
-			candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency {
+		if migrationActive && budget != nil && budget.migration.coordinated && !budget.migration.replacementNeeded &&
+			candidate.account.ID != budget.migration.winnerID {
+			winnerCandidate, found := budget.migrationCandidateByID(budget.migration.winnerID, selectionOrder)
+			if !found || openAIMigrationWinnerExcluded(req, budget.migration.winnerID) {
+				return nil, compactBlocked, nil
+			}
+			candidate = winnerCandidate
+		}
+		if migrationActive && budget != nil && budget.migration.replacementNeeded &&
+			candidate.account.ID == budget.migration.winnerID {
 			continue
+		}
+		knownFull := candidate.loadKnown && candidate.account.Concurrency > 0 &&
+			candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency
+		if knownFull {
+			// Before a distributed winner exists, prefer proposing a candidate that
+			// can actually take work. Once a winner has been coordinated, capacity
+			// pressure is not a hard-invalid signal: stop the immediate pass and let
+			// fresh-load/WaitPlan keep waiting on that same account.
+			if migrationActive && budget != nil && budget.migration.coordinated &&
+				!budget.migration.replacementNeeded && candidate.account.ID == budget.migration.winnerID {
+				return nil, compactBlocked, nil
+			}
+			continue
+		}
+		permit, healthProbe := s.service.acquireOpenAIAccountHealthPermit(ctx, req, candidate.account)
+		if !permit {
+			if migrationActive && budget != nil && budget.migration.coordinated && !budget.migration.replacementNeeded &&
+				candidate.account.ID == budget.migration.winnerID {
+				if markOpenAIMigrationWinnerHardInvalid(budget) {
+					i = -1
+					continue
+				}
+				return nil, compactBlocked, nil
+			}
+			continue
+		}
+		cancelHealthProbe := func() {
+			if healthProbe != nil {
+				s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, s.service.OpenAIAdmissionPolicySnapshot(ctx))
+				healthProbe = nil
+			}
+		}
+		if migrationActive {
+			proposedCandidate := candidate
+			claim, claimErr := s.coordinateOpenAIMigrationBackup(ctx, req, proposedCandidate.account.ID, budget)
+			if claimErr != nil {
+				cancelHealthProbe()
+				return nil, compactBlocked, claimErr
+			}
+			if claim.WinnerID != candidate.account.ID {
+				winnerCandidate, found := budget.migrationCandidateByID(claim.WinnerID, selectionOrder)
+				if !found {
+					if openAIMigrationWinnerExcluded(req, claim.WinnerID) || !markOpenAIMigrationWinnerHardInvalid(budget) {
+						cancelHealthProbe()
+						return nil, compactBlocked, nil
+					}
+					claim, claimErr = s.coordinateOpenAIMigrationBackup(ctx, req, proposedCandidate.account.ID, budget)
+					if claimErr != nil {
+						cancelHealthProbe()
+						return nil, compactBlocked, claimErr
+					}
+					if claim.WinnerID == proposedCandidate.account.ID {
+						candidate = proposedCandidate
+					} else {
+						winnerCandidate, found = budget.migrationCandidateByID(claim.WinnerID, selectionOrder)
+					}
+				}
+				if claim.WinnerID != proposedCandidate.account.ID {
+					cancelHealthProbe()
+					if !found || winnerCandidate.account == nil {
+						return nil, compactBlocked, nil
+					}
+					candidate = winnerCandidate
+					permit, healthProbe = s.service.acquireOpenAIAccountHealthPermit(ctx, req, candidate.account)
+					if !permit {
+						if markOpenAIMigrationWinnerHardInvalid(budget) {
+							i = -1
+							continue
+						}
+						return nil, compactBlocked, nil
+					}
+				}
+			}
+			if _, overflow := req.MigrationCostOverflowIDs[candidate.account.ID]; overflow {
+				candidate.migrationCostOverflow = true
+			}
+			if candidate.loadKnown && candidate.account.Concurrency > 0 &&
+				candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency {
+				cancelHealthProbe()
+				return nil, compactBlocked, nil
+			}
 		}
 
 		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
 		if !attempted {
+			cancelHealthProbe()
+			if migrationActive && budget != nil && budget.migration.coordinated {
+				return nil, compactBlocked, nil
+			}
 			break
 		}
 		if acquireErr != nil {
+			cancelHealthProbe()
 			return nil, compactBlocked, acquireErr
 		}
 		if result == nil || !result.Acquired {
+			cancelHealthProbe()
+			if migrationActive && budget != nil && budget.migration.coordinated {
+				return nil, compactBlocked, nil
+			}
 			continue
 		}
 
 		fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
 		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
 			release(result)
+			cancelHealthProbe()
+			if migrationActive && budget != nil && candidate.account.ID == budget.migration.winnerID {
+				if markOpenAIMigrationWinnerHardInvalid(budget) {
+					i = -1
+					continue
+				}
+				return nil, compactBlocked, nil
+			}
 			continue
 		}
 		if !s.consumeOpenAISelectionDBRecheck(budget) {
 			release(result)
+			cancelHealthProbe()
 			break
 		}
 		fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
 		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
 			release(result)
+			cancelHealthProbe()
+			if migrationActive && budget != nil && candidate.account.ID == budget.migration.winnerID {
+				if markOpenAIMigrationWinnerHardInvalid(budget) {
+					i = -1
+					continue
+				}
+				return nil, compactBlocked, nil
+			}
 			continue
 		}
 		if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
 			compactBlocked = true
 			release(result)
+			cancelHealthProbe()
+			if migrationActive && budget != nil && candidate.account.ID == budget.migration.winnerID {
+				if markOpenAIMigrationWinnerHardInvalid(budget) {
+					i = -1
+					continue
+				}
+				return nil, compactBlocked, nil
+			}
 			continue
 		}
 
@@ -1158,22 +1631,39 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			release(result)
 			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
 			if !attempted {
+				cancelHealthProbe()
+				if migrationActive && budget != nil && budget.migration.coordinated {
+					return nil, compactBlocked, nil
+				}
 				continue
 			}
 			if acquireErr != nil {
+				cancelHealthProbe()
 				return nil, compactBlocked, acquireErr
 			}
 			if result == nil || !result.Acquired {
+				cancelHealthProbe()
+				if migrationActive && budget != nil && budget.migration.coordinated {
+					return nil, compactBlocked, nil
+				}
 				continue
 			}
 		}
 		if req.SessionHash != "" && !req.PreserveStickyBinding {
 			_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, fresh.ID)
 		}
+		if candidate.migrationCostOverflow {
+			slog.Warn("openai migration cost guard availability fallback",
+				"source_account_id", req.MigrationSourceAccountID,
+				"selected_account_id", fresh.ID,
+				"path", "immediate_slot")
+		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     fresh,
-			Acquired:    true,
-			ReleaseFunc: result.ReleaseFunc,
+			Account:       fresh,
+			Acquired:      true,
+			ReleaseFunc:   result.ReleaseFunc,
+			UpstreamLease: result.UpstreamLease,
+			HealthProbe:   healthProbe,
 		}), compactBlocked, nil
 	}
 	return nil, compactBlocked, nil
@@ -1241,8 +1731,13 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 		if req.RequireCompact && openAICompactSupportTier(account) == 0 {
 			continue
 		}
+		permit, healthProbe := s.service.acquireOpenAIAccountHealthPermit(ctx, req, account)
+		if !permit {
+			continue
+		}
 		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if acquireErr != nil {
+			s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, s.service.OpenAIAdmissionPolicySnapshot(ctx))
 			return nil, acquireErr
 		}
 		if result != nil && result.Acquired {
@@ -1250,10 +1745,16 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 				_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, account.ID)
 			}
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-				Account:     account,
-				Acquired:    true,
-				ReleaseFunc: result.ReleaseFunc,
+				Account:       account,
+				Acquired:      true,
+				ReleaseFunc:   result.ReleaseFunc,
+				UpstreamLease: result.UpstreamLease,
+				HealthProbe:   healthProbe,
 			}), nil
+		}
+		if healthProbe != nil {
+			s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, s.service.OpenAIAdmissionPolicySnapshot(ctx))
+			continue
 		}
 		if s.service.concurrencyService != nil {
 			cfg := s.service.schedulingConfig()
@@ -1340,6 +1841,19 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	filtered := make([]*Account, 0, len(accounts))
 	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
+	policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+	var migrationSource *Account
+	if openAIMigrationRoutingActive(req, policy) {
+		for index := range accounts {
+			if accounts[index].ID == req.MigrationSourceAccountID {
+				migrationSource = &accounts[index]
+				break
+			}
+		}
+		if migrationSource == nil {
+			migrationSource, _ = s.service.getSchedulableAccount(ctx, req.MigrationSourceAccountID)
+		}
+	}
 	for i := range accounts {
 		account := &accounts[i]
 		if req.ExcludedIDs != nil {
@@ -1351,6 +1865,12 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		if !account.IsSchedulable() {
 			filterStats.exclude("not_schedulable")
 			continue
+		}
+		if migrationSource != nil {
+			if account.ID == migrationSource.ID {
+				filterStats.exclude("migration_source")
+				continue
+			}
 		}
 		if account.Platform != normalizeOpenAICompatiblePlatform(req.Platform) || !account.IsOpenAICompatible() {
 			filterStats.exclude("platform_mismatch")
@@ -1376,6 +1896,12 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			filterStats.exclude("transport_incompatible")
 			continue
 		}
+		if migrationSource != nil && !s.service.openAIMigrationCostAllowed(ctx, migrationSource, account, policy) {
+			if req.MigrationCostOverflowIDs == nil {
+				req.MigrationCostOverflowIDs = make(map[int64]struct{})
+			}
+			req.MigrationCostOverflowIDs[account.ID] = struct{}{}
+		}
 		filtered = append(filtered, account)
 		loadReq = append(loadReq, AccountWithConcurrency{
 			ID:             account.ID,
@@ -1391,6 +1917,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
 			loadMap = batchLoad
 		}
+	}
+	if openAIMigrationRoutingActive(req, policy) {
+		budget.registerMigrationCandidates(filtered, loadMap)
 	}
 
 	if req.SubscriptionPriority {
@@ -1464,6 +1993,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 	budget *openAISelectionProbeBudget,
 ) openAIAccountLoadSelectionAttempt {
 	plan := s.buildOpenAIAccountLoadPlan(ctx, req, filtered, loadMap)
+	plan.selectionOrder = prioritizeOpenAIMigrationCandidates(plan.selectionOrder, req, s.service.OpenAIAdmissionPolicySnapshot(ctx))
 	if openAICostOverflowExpanded(req, plan) {
 		budget.enableLimit()
 	}
@@ -1503,6 +2033,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 		loadReq := buildOpenAIAccountLoadRequest(filtered)
 		if freshLoadMap, loadErr := s.service.concurrencyService.GetAccountsLoadBatchFresh(ctx, loadReq); loadErr == nil {
 			freshPlan := s.buildOpenAIAccountLoadPlan(ctx, req, filtered, freshLoadMap)
+			freshPlan.selectionOrder = prioritizeOpenAIMigrationCandidates(freshPlan.selectionOrder, req, s.service.OpenAIAdmissionPolicySnapshot(ctx))
 			if openAICostOverflowExpanded(req, freshPlan) {
 				budget.enableLimit()
 			}
@@ -1530,6 +2061,48 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 	}
 
 	return attempt
+}
+
+func prioritizeOpenAIMigrationCandidates(
+	order []openAIAccountCandidateScore,
+	req OpenAIAccountScheduleRequest,
+	policy OpenAIAdmissionPolicySettings,
+) []openAIAccountCandidateScore {
+	if !openAIMigrationRoutingActive(req, policy) || len(order) < 2 {
+		return order
+	}
+	ordered := append([]openAIAccountCandidateScore(nil), order...)
+	minimumSamples := policy.Migration.MinimumBackupHealthSamples
+	rank := func(candidate openAIAccountCandidateScore) int {
+		known := candidate.backupHealthSamples >= minimumSamples && candidate.backupHealthSamples > 0
+		preferred := candidate.account != nil && candidate.account.ID == req.MigrationPreferredBackupID
+		category := 0
+		switch {
+		case known && candidate.backupKnownHealthy && !candidate.migrationCostOverflow:
+			category = 0
+		case !known && !candidate.migrationCostOverflow:
+			category = 1
+		case known && candidate.backupKnownHealthy:
+			category = 2
+		case !known:
+			category = 3
+		case !candidate.migrationCostOverflow:
+			category = 4
+		default:
+			category = 5
+		}
+		rank := category * 2
+		if !preferred {
+			rank++
+		}
+		return rank
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return rank(ordered[i]) < rank(ordered[j]) })
+	return ordered
+}
+
+func openAIMigrationRoutingActive(req OpenAIAccountScheduleRequest, policy OpenAIAdmissionPolicySettings) bool {
+	return policy.Mode == OpenAIAdmissionPolicyModeActive && req.MigrationSourceAccountID > 0
 }
 
 func openAICostOverflowExpanded(req OpenAIAccountScheduleRequest, plan openAIAccountLoadPlan) bool {
@@ -1580,47 +2153,169 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 		return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, attempt.compactBlocked, filterStats.summary("selection_order_empty"))
 	}
 
-	if stickyFallback, stickyErr := s.tryFallbackToWeightedSticky(ctx, req); stickyErr != nil {
-		return nil, candidateCount, topK, loadSkew, stickyErr
-	} else if stickyFallback != nil {
-		return stickyFallback, candidateCount, topK, loadSkew, nil
+	policy := s.service.OpenAIAdmissionPolicySnapshot(ctx)
+	migrationActive := openAIMigrationRoutingActive(req, policy)
+	if !migrationActive {
+		if stickyFallback, stickyErr := s.tryFallbackToWeightedSticky(ctx, req); stickyErr != nil {
+			return nil, candidateCount, topK, loadSkew, stickyErr
+		} else if stickyFallback != nil {
+			return stickyFallback, candidateCount, topK, loadSkew, nil
+		}
 	}
 
 	cfg := s.service.schedulingConfig()
 	compactBlocked := attempt.compactBlocked
+	selectionOrder := attempt.selectionOrder
+	if migrationActive && budget != nil && budget.migration.coordinated {
+		winner, found := budget.migrationCandidateByID(budget.migration.winnerID, selectionOrder)
+		if !found || openAIMigrationWinnerExcluded(req, budget.migration.winnerID) {
+			return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_unavailable"))
+		}
+		ordered := make([]openAIAccountCandidateScore, 0, len(selectionOrder)+1)
+		ordered = append(ordered, winner)
+		for _, candidate := range selectionOrder {
+			if candidate.account == nil || candidate.account.ID == budget.migration.winnerID {
+				continue
+			}
+			ordered = append(ordered, candidate)
+		}
+		selectionOrder = ordered
+	}
+	resolveWaitCandidate := func(candidate openAIAccountCandidateScore) (*Account, bool, bool) {
+		fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+			return nil, true, false
+		}
+		if !s.consumeOpenAISelectionDBRecheck(budget) {
+			return nil, false, true
+		}
+		fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+			return nil, true, false
+		}
+		if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
+			compactBlocked = true
+			return nil, true, false
+		}
+		return fresh, false, false
+	}
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	passes := 1
-	if budget != nil && budget.limited {
+	if !migrationActive && budget != nil && budget.limited {
 		passes = 4
 	}
 	for pass := 0; pass < passes; pass++ {
 		wantAttempted := pass == 1 || pass == 3
 		wantKnownFull := pass >= 2
-		for _, candidate := range attempt.selectionOrder {
+		for candidateIndex := 0; candidateIndex < len(selectionOrder); candidateIndex++ {
+			candidate := selectionOrder[candidateIndex]
 			if candidate.account == nil {
 				continue
 			}
-			if budget != nil && budget.limited {
+			if migrationActive && budget != nil && budget.migration.coordinated && !budget.migration.replacementNeeded &&
+				candidate.account.ID != budget.migration.winnerID {
+				continue
+			}
+			if migrationActive && budget != nil && budget.migration.replacementNeeded &&
+				candidate.account.ID == budget.migration.winnerID {
+				continue
+			}
+			if !migrationActive && budget != nil && budget.limited {
 				knownFull := candidate.loadKnown && candidate.account.Concurrency > 0 &&
 					candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency
 				if budget.wasAttempted(candidate.account.ID) != wantAttempted || knownFull != wantKnownFull {
 					continue
 				}
 			}
-			fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
-				continue
-			}
-			if !s.consumeOpenAISelectionDBRecheck(budget) {
+			fresh, hardInvalid, exhausted := resolveWaitCandidate(candidate)
+			if exhausted {
 				return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("selection_order_exhausted"))
 			}
-			fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+			if fresh == nil {
+				if migrationActive && hardInvalid && budget != nil && candidate.account.ID == budget.migration.winnerID {
+					if markOpenAIMigrationWinnerHardInvalid(budget) {
+						candidateIndex = -1
+						continue
+					}
+					return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_invalid"))
+				}
 				continue
 			}
-			if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
-				compactBlocked = true
+			permit, healthProbe := s.service.acquireOpenAIAccountHealthPermit(ctx, req, fresh)
+			if !permit {
+				if migrationActive && budget != nil && budget.migration.coordinated &&
+					fresh.ID == budget.migration.winnerID {
+					if markOpenAIMigrationWinnerHardInvalid(budget) {
+						candidateIndex = -1
+						continue
+					}
+					return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_health_blocked"))
+				}
 				continue
+			}
+			if healthProbe != nil {
+				// A half-open probe is only useful when this request can immediately
+				// own a slot. Never claim a new stable backup that cannot legally be
+				// queued; doing so would pin the session to a probe-only/full account
+				// and hide otherwise waitable candidates. A coordinated winner that
+				// can only run an immediate probe is a hard health invalidation for
+				// this wait-only path and may be replaced once.
+				s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, policy)
+				if migrationActive && budget != nil && budget.migration.coordinated &&
+					fresh.ID == budget.migration.winnerID {
+					if markOpenAIMigrationWinnerHardInvalid(budget) {
+						candidateIndex = -1
+						continue
+					}
+					return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_probe_only"))
+				}
+				continue
+			}
+			if migrationActive {
+				claim, claimErr := s.coordinateOpenAIMigrationBackup(ctx, req, fresh.ID, budget)
+				if claimErr != nil {
+					return nil, candidateCount, topK, loadSkew, claimErr
+				}
+				if claim.WinnerID != fresh.ID {
+					winnerCandidate, found := budget.migrationCandidateByID(claim.WinnerID, selectionOrder)
+					if !found || openAIMigrationWinnerExcluded(req, claim.WinnerID) {
+						return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_unavailable"))
+					}
+					fresh, hardInvalid, exhausted = resolveWaitCandidate(winnerCandidate)
+					if exhausted {
+						return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("selection_order_exhausted"))
+					}
+					if fresh == nil {
+						if hardInvalid && markOpenAIMigrationWinnerHardInvalid(budget) {
+							candidateIndex = -1
+							continue
+						}
+						return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_invalid"))
+					}
+					permit, healthProbe = s.service.acquireOpenAIAccountHealthPermit(ctx, req, fresh)
+					if !permit {
+						if markOpenAIMigrationWinnerHardInvalid(budget) {
+							candidateIndex = -1
+							continue
+						}
+						return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_health_blocked"))
+					}
+					if healthProbe != nil {
+						s.service.CancelOpenAIAccountHealthProbe(ctx, healthProbe, policy)
+						if markOpenAIMigrationWinnerHardInvalid(budget) {
+							candidateIndex = -1
+							continue
+						}
+						return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats.summary("migration_winner_probe_only"))
+					}
+				}
+			}
+			_, migrationCostOverflow := req.MigrationCostOverflowIDs[fresh.ID]
+			if candidate.migrationCostOverflow || migrationCostOverflow {
+				slog.Warn("openai migration cost guard availability fallback",
+					"source_account_id", req.MigrationSourceAccountID,
+					"selected_account_id", fresh.ID,
+					"path", "wait_plan")
 			}
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 				Account: fresh,
@@ -2046,6 +2741,75 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	return selection, decision, err
 }
 
+// resolveRevisionedOpenAIStickyBindingSnapshot returns the one authoritative
+// account/revision pair used by active routing. When only the old session-hash
+// alias exists, it promotes that binding to the current key and returns the
+// promotion result rather than re-reading the account separately. This keeps a
+// legacy fallback from pairing one generation's account with another
+// generation's revision.
+func (s *OpenAIGatewayService) resolveRevisionedOpenAIStickyBindingSnapshot(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+) (StickySessionBinding, bool, error) {
+	if s == nil || s.cache == nil || strings.TrimSpace(sessionHash) == "" {
+		return StickySessionBinding{}, false, nil
+	}
+	binding, found, err := s.getRevisionedOpenAIStickyBinding(ctx, groupID, sessionHash)
+	if err != nil {
+		return StickySessionBinding{}, false, err
+	}
+	if found {
+		if !binding.Valid() {
+			return StickySessionBinding{}, false, fmt.Errorf("%w: current session binding has no revision", ErrStickySessionBindingCorrupt)
+		}
+		return binding, true, nil
+	}
+	if !s.openAISessionHashReadOldFallbackEnabled() {
+		return StickySessionBinding{}, false, nil
+	}
+
+	legacyKey := s.openAILegacySessionCacheKey(ctx, sessionHash)
+	if legacyKey == "" {
+		return StickySessionBinding{}, false, nil
+	}
+	store, ok := s.cache.(StickySessionBindingCache)
+	if !ok {
+		return StickySessionBinding{}, false, nil
+	}
+	openAIStickyLegacyReadFallbackTotal.Add(1)
+	legacyBinding, legacyErr := store.GetSessionBinding(ctx, derefGroupID(groupID), legacyKey)
+	if errors.Is(legacyErr, ErrStickySessionNotFound) {
+		return StickySessionBinding{}, false, nil
+	}
+	if legacyErr != nil {
+		return StickySessionBinding{}, false, legacyErr
+	}
+	if !legacyBinding.Valid() {
+		return StickySessionBinding{}, false, fmt.Errorf("%w: legacy session binding has no revision", ErrStickySessionBindingCorrupt)
+	}
+	openAIStickyLegacyReadFallbackHit.Add(1)
+
+	primaryKey := s.openAISessionCacheKey(sessionHash)
+	mutation, promoteErr := store.InitializeSessionBinding(
+		ctx,
+		derefGroupID(groupID),
+		primaryKey,
+		legacyBinding.AccountID,
+		s.openAIWSSessionStickyTTL(),
+	)
+	if promoteErr != nil {
+		return StickySessionBinding{}, false, promoteErr
+	}
+	if !mutation.Current.Valid() {
+		return StickySessionBinding{}, false, fmt.Errorf("%w: promoted session binding has no revision", ErrStickySessionBindingCorrupt)
+	}
+	if mutation.Applied && mutation.Current.AccountID != legacyBinding.AccountID {
+		return StickySessionBinding{}, false, fmt.Errorf("%w: promoted session binding changed account", ErrStickySessionBindingCorrupt)
+	}
+	return mutation.Current, true, nil
+}
+
 // selectAccountWithScheduler wraps selectAccountWithSchedulerOnce with a
 // fail-open second pass for the proxy stream circuit (#5056): when the only
 // reason no account is available is that every candidate sits behind a
@@ -2068,23 +2832,222 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	selection, decision, err := s.selectAccountWithSchedulerOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
+	selectionCtx := ctx
+	stickyBinding := StickySessionBinding{}
+	stickyBindingFound := false
+	stickyBindingRead := false
+	deferStickyMutation := false
+	legacySessionHash := openAILegacySessionHashFromContext(ctx)
+	effectivePolicy := s.EffectiveOpenAIAdmissionPolicy(ctx, groupID, sessionHash)
+	selectionCtx = withOpenAIAdmissionPolicy(selectionCtx, effectivePolicy)
+	refreshStickyBindingSnapshot := func(logMessage string) error {
+		stickyBinding = StickySessionBinding{}
+		stickyBindingFound = false
+		stickyBindingRead = false
+		binding, found, bindingErr := s.resolveRevisionedOpenAIStickyBindingSnapshot(ctx, groupID, sessionHash)
+		if bindingErr != nil {
+			slog.Warn(logMessage,
+				"group_id", derefGroupID(groupID),
+				"error", bindingErr)
+			return bindingErr
+		}
+		stickyBinding = binding
+		stickyBindingFound = found
+		stickyBindingRead = true
+		return nil
+	}
+	if strings.TrimSpace(sessionHash) != "" && s.supportsRevisionedOpenAIStickyBindings() {
+		policy := effectivePolicy
+		if policy.Mode == OpenAIAdmissionPolicyModeEnforce {
+			deferStickyMutation = true
+			if snapshotErr := refreshStickyBindingSnapshot("openai sticky binding snapshot failed; active selection rejected"); snapshotErr != nil {
+				return nil, OpenAIAccountScheduleDecision{}, snapshotErr
+			}
+			selectionCtx = withOpenAIStickyMutationDeferred(selectionCtx)
+		}
+	}
+
+	finalize := func(selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision) *AccountSelectionResult {
+		finalized := finalizeOpenAIAccountSelection(selection, groupID, previousResponseID, sessionHash, legacySessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, decision.Layer == openAIAccountScheduleLayerPreviousResponse, useUpstreamTokenCost, deferStickyMutation, stickyBindingRead, stickyBindingFound, stickyBinding)
+		if finalized != nil {
+			finalized.HealthAvailabilityFallback = openAIHealthAvailabilityFallback(selectionCtx)
+			finalized.ProxyQuarantineBypass = openAIProxyStreamQuarantineBypassed(selectionCtx)
+		}
+		return finalized
+	}
+	isNoAvailable := func(err error) bool {
+		return errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)
+	}
+	sourceGenerationRetryUsed := false
+	selectWithSourceGenerationRetry := func() (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		selection, decision, err := s.selectAccountWithSchedulerOnce(selectionCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost, stickyBinding, stickyBindingRead)
+		if !errors.Is(err, ErrOpenAIStickyMigrationSourceChanged) || sourceGenerationRetryUsed {
+			return selection, decision, err
+		}
+		// A concurrent request may commit the migration between the sticky read
+		// and any scheduling pass's distributed backup claim. Re-enter once so
+		// this request sees the new sticky generation. The deferred sticky intent
+		// must use that same refreshed generation; keeping the pre-claim revision
+		// would make the eventual semantic-output CAS fail after a valid retry.
+		sourceGenerationRetryUsed = true
+		if deferStickyMutation {
+			if snapshotErr := refreshStickyBindingSnapshot("openai sticky binding refresh after migration source change failed; active selection rejected"); snapshotErr != nil {
+				return nil, OpenAIAccountScheduleDecision{}, snapshotErr
+			}
+		}
+		return s.selectAccountWithSchedulerOnce(selectionCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost, stickyBinding, stickyBindingRead)
+	}
+	selection, decision, err := selectWithSourceGenerationRetry()
+	if err == nil {
+		return finalize(selection, decision), decision, nil
+	}
+	if !isNoAvailable(err) {
 		return selection, decision, err
 	}
-	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
-		return selection, decision, err
+
+	// The proxy circuit only ever quarantines PlatformOpenAI accounts. It is a
+	// preference under total exhaustion, so retry once with that quarantine
+	// bypassed before considering the broader health availability fallback.
+	if normalizeOpenAICompatiblePlatform(platform) == PlatformOpenAI {
+		if blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now()); blocked > 0 {
+			s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
+			selectionCtx = withOpenAIProxyStreamQuarantineBypass(selectionCtx)
+			selection, decision, err = selectWithSourceGenerationRetry()
+			if err == nil {
+				return finalize(selection, decision), decision, nil
+			}
+			if !isNoAvailable(err) {
+				return selection, decision, err
+			}
+		}
 	}
-	// The circuit only ever quarantines PlatformOpenAI accounts.
-	if normalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
-		return selection, decision, err
+
+	if effectivePolicy.Mode == OpenAIAdmissionPolicyModeActive && effectivePolicy.Sticky.AvailabilityFallback {
+		slog.Warn("openai health routing availability fallback",
+			"group_id", derefGroupID(groupID),
+			"model", strings.TrimSpace(requestedModel),
+			"session_hash_present", strings.TrimSpace(sessionHash) != "")
+		selectionCtx = withOpenAIHealthAvailabilityFallback(selectionCtx)
+		selection, decision, err = selectWithSourceGenerationRetry()
 	}
-	blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now())
-	if blocked == 0 {
-		return selection, decision, err
+	return finalize(selection, decision), decision, err
+}
+
+func finalizeOpenAIAccountSelection(
+	selection *AccountSelectionResult,
+	groupID *int64,
+	previousResponseID string,
+	sessionHash string,
+	legacySessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requireCompact bool,
+	platform string,
+	previousResponseCanMove bool,
+	previousResponseHardSticky bool,
+	useUpstreamTokenCost bool,
+	deferStickyMutation bool,
+	stickyBindingRead bool,
+	stickyBindingFound bool,
+	stickyBinding StickySessionBinding,
+) *AccountSelectionResult {
+	selection = attachOpenAIAdmissionRequirements(selection, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, previousResponseHardSticky, useUpstreamTokenCost)
+	if selection == nil {
+		return nil
 	}
-	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
-	return s.selectAccountWithSchedulerOnce(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	selection.StickyMutationDeferred = deferStickyMutation
+	if deferStickyMutation && stickyBindingRead && selection.Account != nil {
+		cohort := OpenAIAccountHealthCohort(selection, selection.Account)
+		selection.StickyIntent = newOpenAIStickyBindingIntent(groupID, sessionHash, legacySessionHash, stickyBinding, stickyBindingFound, selection.Account.ID, cohort)
+	}
+	return selection
+}
+
+func attachOpenAIAdmissionRequirements(
+	selection *AccountSelectionResult,
+	groupID *int64,
+	previousResponseID string,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requireCompact bool,
+	platform string,
+	previousResponseCanMove bool,
+	previousResponseHardSticky bool,
+	useUpstreamTokenCost bool,
+) *AccountSelectionResult {
+	if selection == nil {
+		return nil
+	}
+	requirements := &OpenAIAdmissionRequirements{
+		Platform:                   normalizeOpenAICompatiblePlatform(platform),
+		PreviousResponseID:         strings.TrimSpace(previousResponseID),
+		SessionHash:                strings.TrimSpace(sessionHash),
+		RequestedModel:             strings.TrimSpace(requestedModel),
+		RequiredTransport:          requiredTransport,
+		RequiredCapability:         requiredCapability,
+		RequiredImageCapability:    requiredImageCapability,
+		RequireCompact:             requireCompact,
+		PreviousResponseCanMove:    previousResponseCanMove,
+		PreviousResponseHardSticky: previousResponseHardSticky,
+		UseUpstreamTokenCost:       useUpstreamTokenCost,
+		ExcludedAccountIDs:         cloneExcludedAccountIDs(excludedIDs),
+	}
+	if groupID != nil {
+		requirements.GroupID = *groupID
+		requirements.HasGroupID = true
+	}
+	selection.Admission = requirements
+	return selection
+}
+
+// ReplanOpenAIAccountSelection reruns the exact routing contract captured on a
+// prior selection. It is used by WaitPlan v2 after a full account is probed or
+// a post-acquire eligibility check fails. previous_response_id remains hard
+// sticky because the captured PreviousResponseCanMove value is never widened.
+func (s *OpenAIGatewayService) ReplanOpenAIAccountSelection(
+	ctx context.Context,
+	requirements *OpenAIAdmissionRequirements,
+	excludedIDs map[int64]struct{},
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	if requirements == nil {
+		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+	}
+	effectiveExcludedIDs := cloneExcludedAccountIDs(requirements.ExcludedAccountIDs)
+	if effectiveExcludedIDs == nil && len(excludedIDs) > 0 {
+		effectiveExcludedIDs = make(map[int64]struct{}, len(excludedIDs))
+	}
+	for accountID := range excludedIDs {
+		effectiveExcludedIDs[accountID] = struct{}{}
+	}
+	selection, decision, err := s.selectAccountWithScheduler(
+		ctx,
+		requirements.groupIDPtr(),
+		requirements.PreviousResponseID,
+		requirements.SessionHash,
+		requirements.RequestedModel,
+		effectiveExcludedIDs,
+		requirements.RequiredTransport,
+		requirements.RequiredCapability,
+		requirements.RequiredImageCapability,
+		requirements.RequireCompact,
+		requirements.Platform,
+		requirements.PreviousResponseCanMove,
+		requirements.UseUpstreamTokenCost,
+	)
+	if selection != nil && selection.Admission != nil {
+		// Capacity probes are per replan pass. Preserve only the caller's
+		// original failover exclusions on the returned routing contract so the
+		// next pass can reconsider accounts whose slots have since drained.
+		selection.Admission.ExcludedAccountIDs = cloneExcludedAccountIDs(requirements.ExcludedAccountIDs)
+	}
+	return selection, decision, err
 }
 
 func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
@@ -2101,6 +3064,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	platform string,
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
+	stickyBindingSnapshot StickySessionBinding,
+	stickyBindingSnapshotRead bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	// 分组利润控制：唯一文本调度入口的防御性装门。handler 文本
@@ -2179,7 +3144,11 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 
 	var stickyAccountID int64
-	if sessionHash != "" && s.cache != nil {
+	if stickyBindingSnapshotRead {
+		if stickyBindingSnapshot.Valid() {
+			stickyAccountID = stickyBindingSnapshot.AccountID
+		}
+	} else if sessionHash != "" && s.cache != nil {
 		if accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil && accountID > 0 {
 			stickyAccountID = accountID
 		}
@@ -2192,22 +3161,23 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 
 	return scheduler.Select(ctx, OpenAIAccountScheduleRequest{
-		GroupID:                 groupID,
-		Platform:                platform,
-		SessionHash:             sessionHash,
-		StickyAccountID:         stickyAccountID,
-		StickyPreviousAccountID: stickyPreviousAccountID,
-		StickyWeighted:          stickyWeighted,
-		SubscriptionPriority:    subscriptionPriority,
-		PreviousResponseID:      previousResponseID,
-		PreviousResponseCanMove: previousResponseCanMove,
-		UseUpstreamTokenCost:    useUpstreamTokenCost,
-		RequestedModel:          requestedModel,
-		RequiredTransport:       requiredTransport,
-		RequiredCapability:      requiredCapability,
-		RequiredImageCapability: requiredImageCapability,
-		RequireCompact:          requireCompact,
-		ExcludedIDs:             excludedIDs,
+		GroupID:                        groupID,
+		Platform:                       platform,
+		SessionHash:                    sessionHash,
+		StickyAccountID:                stickyAccountID,
+		StickyPreviousAccountID:        stickyPreviousAccountID,
+		StickyWeighted:                 stickyWeighted,
+		SubscriptionPriority:           subscriptionPriority,
+		PreviousResponseID:             previousResponseID,
+		PreviousResponseCanMove:        previousResponseCanMove,
+		UseUpstreamTokenCost:           useUpstreamTokenCost,
+		RequestedModel:                 requestedModel,
+		RequiredTransport:              requiredTransport,
+		RequiredCapability:             requiredCapability,
+		RequiredImageCapability:        requiredImageCapability,
+		RequireCompact:                 requireCompact,
+		ExcludedIDs:                    excludedIDs,
+		MigrationSourceBindingRevision: stickyBindingSnapshot.Revision,
 	})
 }
 

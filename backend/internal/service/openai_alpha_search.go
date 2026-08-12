@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,8 +82,16 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, fmt.Errorf("read alpha search response: %w", err)
 	}
 
@@ -111,12 +120,16 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	if !account.IsShadow() {
 		s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	c.Data(resp.StatusCode, contentType, respBody)
+	if err := writeOpenAIFinalResponse(ctx, c, func() error {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, respBody)
+	}); err != nil {
+		return nil, err
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 非 2xx（错误/重定向）已原样透传给客户端：不是一次成功的搜索，不计费。
 		return nil, nil
@@ -161,8 +174,16 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, fmt.Errorf("read alpha search responses fallback response: %w", err)
 	}
 
@@ -184,12 +205,16 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		contentType := resp.Header.Get("Content-Type")
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, respBody)
+		if err := writeOpenAIFinalResponse(ctx, c, func() error {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			return renderOpenAIFinalData(c, resp.StatusCode, contentType, respBody)
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
 
@@ -200,7 +225,11 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 	if err != nil {
 		return nil, err
 	}
-	c.Data(http.StatusOK, "application/json", alphaRespBody)
+	if err := writeOpenAIFinalResponse(ctx, c, func() error {
+		return renderOpenAIFinalData(c, http.StatusOK, "application/json", alphaRespBody)
+	}); err != nil {
+		return nil, err
+	}
 	return &OpenAIForwardResult{
 		RequestID:        strings.TrimSpace(resp.Header.Get("x-request-id")),
 		Model:            requestedModel,

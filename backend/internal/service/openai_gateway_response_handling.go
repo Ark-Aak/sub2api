@@ -222,7 +222,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var streamEarlyErr error
 	eventInProgress := false
 	eventStartsClientOutput := false
+	eventStartsSemanticOutput := false
+	eventStartsFinalOutput := false
 	eventShouldFlush := false
+	semanticTTFT := func() time.Duration {
+		if firstTokenMs != nil {
+			return time.Duration(*firstTokenMs) * time.Millisecond
+		}
+		return time.Since(startTime)
+	}
 	handlePendingWriteError := func(err error) {
 		if firstOutputStage != nil && firstTokenMs == nil && !firstOutputStage.closed {
 			message := "OpenAI first-output staging failed"
@@ -240,16 +248,27 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 	}
 	completeGuardedEvent := func(queueDrained bool) {
-		completedSemanticEvent := eventStartsClientOutput
-		shouldFlush := eventShouldFlush || (queueDrained && clientOutputStarted)
+		completedClientOutput := eventStartsClientOutput
+		completedSemanticEvent := eventStartsSemanticOutput
+		completedFinalEvent := eventStartsFinalOutput
+		shouldFlush := eventShouldFlush || completedClientOutput || completedFinalEvent || (queueDrained && clientOutputStarted)
 		eventInProgress = false
 		if !clientDisconnected {
-			if completedSemanticEvent {
+			if completedClientOutput {
 				applyAttemptResponseHeaders()
 			}
 			if shouldFlush {
-				if err := flushBuffered(); err != nil {
+				flush := flushBuffered
+				if completedSemanticEvent {
+					flush = func() error { return writeOpenAISemantic(ctx, semanticTTFT(), flushBuffered) }
+				} else if completedFinalEvent {
+					flush = func() error { return writeOpenAIFinalObservedGinOutput(ctx, c, flushBuffered) }
+				}
+				if err := flush(); err != nil {
 					clientDisconnected = true
+					if completedFinalEvent && !completedSemanticEvent {
+						streamEarlyErr = err
+					}
 					logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming flush, continuing to drain upstream for billing")
 				} else {
 					clientOutputStarted = true
@@ -257,13 +276,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 			}
 		}
-		if completedSemanticEvent && firstTokenMs == nil {
+		if completedClientOutput && firstTokenMs == nil && clientOutputStarted {
 			firstOutputScanGuard.Store(false)
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 			stopFirstOutputTimer()
 		}
 		eventStartsClientOutput = false
+		eventStartsSemanticOutput = false
+		eventStartsFinalOutput = false
 		eventShouldFlush = false
 	}
 	sendErrorEvent := func(reason string) {
@@ -272,16 +293,17 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		errorEventSent = true
 		payload := `{"type":"error","sequence_number":0,"error":{"type":"upstream_error","message":` + strconv.Quote(reason) + `,"code":` + strconv.Quote(reason) + `}}`
-		if err := flushBuffered(); err != nil {
+		if err := writeOpenAIFinalObservedGinOutput(ctx, c, func() error {
+			if err := flushBuffered(); err != nil {
+				return err
+			}
+			if _, err := writePendingString("data: " + payload + "\n\n"); err != nil {
+				return err
+			}
+			return flushBuffered()
+		}); err != nil {
 			clientDisconnected = true
-			return
-		}
-		if _, err := writePendingString("data: " + payload + "\n\n"); err != nil {
-			clientDisconnected = true
-			return
-		}
-		if err := flushBuffered(); err != nil {
-			clientDisconnected = true
+			streamEarlyErr = err
 			return
 		}
 		clientOutputStarted = true
@@ -301,17 +323,41 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			imageOutputSizes: imageCounter.Sizes(),
 		}
 	}
-	flushPending := func(disconnectMessage string) {
+	flushPending := func(disconnectMessage string, completeEvent bool) {
 		if clientDisconnected || pendingBytes() == 0 {
 			return
 		}
-		if err := flushBuffered(); err != nil {
+		flush := flushBuffered
+		if !completeEvent && eventInProgress {
+			// A transport read error may leave a syntactically complete data line
+			// without the SSE dispatch boundary. Preserve already-read bytes for
+			// the client, but do not publish semantic TTFT/sticky evidence for an
+			// event the upstream never completed.
+			flush = func() error { return writeOpenAIFinalObservedGinOutput(ctx, c, flushBuffered) }
+		} else if eventStartsSemanticOutput {
+			flush = func() error { return writeOpenAISemantic(ctx, semanticTTFT(), flushBuffered) }
+		} else if eventStartsFinalOutput {
+			flush = func() error { return writeOpenAIFinalObservedGinOutput(ctx, c, flushBuffered) }
+		}
+		if err := flush(); err != nil {
 			clientDisconnected = true
+			if eventStartsFinalOutput && !eventStartsClientOutput {
+				streamEarlyErr = err
+			}
 			logger.LegacyPrintf("service.openai_gateway", "%s", disconnectMessage)
 			return
 		}
 		clientOutputStarted = true
 		lastDownstreamWriteAt = time.Now()
+		if eventStartsClientOutput {
+			eventStartsClientOutput = false
+		}
+		if eventStartsSemanticOutput {
+			eventStartsSemanticOutput = false
+		}
+		if eventStartsFinalOutput {
+			eventStartsFinalOutput = false
+		}
 	}
 	finalizeStream := func() (*openaiStreamingResult, error) {
 		if guardFirstOutput && eventInProgress {
@@ -331,7 +377,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				"OpenAI stream ended before a terminal event",
 			)
 		}
-		flushPending("Client disconnected during final flush, returning collected usage")
+		flushPending("Client disconnected during final flush, returning collected usage", true)
 		if !sawTerminalEvent {
 			if openAIStreamClientOutputStarted(c, clientOutputStarted) && !clientDisconnected {
 				s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
@@ -365,7 +411,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			failoverErr.SafeToFailoverAfterWrite = true
 			return resultWithUsage(), failoverErr, true
 		}
-		if sawTerminalEvent {
+		if sawTerminalEvent && !eventInProgress {
 			if !sawFailedEvent {
 				s.clearOpenAIProxyStreamDisconnect(account)
 				logger.LegacyPrintf("service.openai_gateway", "Upstream scan ended after terminal event: %v", scanErr)
@@ -376,8 +422,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
 		if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
-			if eventShouldFlush {
-				flushPending("Client disconnected during canceled stream flush, returning collected usage")
+			if eventInProgress || eventShouldFlush {
+				flushPending("Client disconnected during canceled stream flush, returning collected usage", false)
 			}
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", scanErr), true
 		}
@@ -441,14 +487,19 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 						// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
-						MarkResponseCommitted(c)
-						c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-						c.JSON(status, gin.H{
-							"error": gin.H{
-								"type":    errType,
-								"message": errMsg,
-							},
-						})
+						if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+							MarkResponseCommitted(c)
+							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+							return renderOpenAIFinalJSON(c, status, gin.H{
+								"error": gin.H{
+									"type":    errType,
+									"message": errMsg,
+								},
+							})
+						}); writeErr != nil {
+							streamEarlyErr = writeErr
+							return
+						}
 						streamEarlyErr = fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 						return
 					}
@@ -520,10 +571,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if needModelReplace && mappedModel != "" && strings.Contains(line, mappedModel) {
 				line = s.replaceModelInSSELine(line, mappedModel, originalModel)
 			}
+			startsSemanticOutput := OpenAIWSPayloadStartsSemanticOutput(dataBytes)
 			startsClientOutput := forceFlushFailedEvent || openAIStreamDataStartsClientOutput(data, eventType)
-			if guardFirstOutput {
-				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
-			}
+			eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
+			eventStartsSemanticOutput = eventStartsSemanticOutput || startsSemanticOutput
+			eventStartsFinalOutput = eventStartsFinalOutput || isOpenAIWSTerminalEvent(eventType)
 
 			// 写入客户端（客户端断开后继续 drain 上游）
 			if !clientDisconnected {
@@ -543,7 +595,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 
 			// Record first token time
-			if !guardFirstOutput && firstTokenMs == nil && startsClientOutput {
+			if !guardFirstOutput && firstTokenMs == nil && startsSemanticOutput {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 				stopFirstOutputTimer()
@@ -579,14 +631,28 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			} else {
 				eventInProgress = line != ""
 				if shouldFlush {
-					if err := flushBuffered(); err != nil {
+					flush := flushBuffered
+					if eventStartsSemanticOutput {
+						flush = func() error { return writeOpenAISemantic(ctx, semanticTTFT(), flushBuffered) }
+					} else if eventStartsFinalOutput {
+						flush = func() error { return writeOpenAIFinalObservedGinOutput(ctx, c, flushBuffered) }
+					}
+					if err := flush(); err != nil {
 						clientDisconnected = true
+						if eventStartsFinalOutput && !eventStartsClientOutput {
+							streamEarlyErr = err
+						}
 						logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming flush, continuing to drain upstream for billing")
 					} else {
 						clientOutputStarted = true
 						lastDownstreamWriteAt = time.Now()
 					}
 				}
+			}
+			if line == "" {
+				eventStartsClientOutput = false
+				eventStartsSemanticOutput = false
+				eventStartsFinalOutput = false
 			}
 		}
 	}
@@ -1051,7 +1117,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	if outputTokens == 0 {
 		outputTokens = value.Get("completion_tokens").Int()
 	}
-	cacheReadTokens := openAICacheReadTokensFromUsage(value)
+	cacheReadTokens, cacheReadTokensPresent := openAICacheReadTokensFromUsage(value)
 	cacheCreationTokens := openAICacheCreationTokensFromUsage(value)
 	imageOutputTokens := value.Get("output_tokens_details.image_tokens").Int()
 	if imageOutputTokens == 0 {
@@ -1065,30 +1131,41 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		value.Get("prompt_tokens_details.image_tokens"),
 	)
 	return OpenAIUsage{
-		InputTokens:              int(inputTokens),
-		ImageInputTokens:         imageInputTokens,
-		OutputTokens:             int(outputTokens),
-		CacheCreationInputTokens: cacheCreationTokens,
-		CacheReadInputTokens:     cacheReadTokens,
-		ImageOutputTokens:        int(imageOutputTokens),
+		InputTokens:                 int(inputTokens),
+		ImageInputTokens:            imageInputTokens,
+		OutputTokens:                int(outputTokens),
+		CacheCreationInputTokens:    cacheCreationTokens,
+		CacheReadInputTokens:        cacheReadTokens,
+		CacheReadInputTokensPresent: cacheReadTokensPresent,
+		ImageOutputTokens:           int(imageOutputTokens),
 	}, true
 }
 
-func openAICacheReadTokensFromUsage(value gjson.Result) int {
+func openAICacheReadTokensFromUsage(value gjson.Result) (int, bool) {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cached_tokens"),
 		value.Get("prompt_tokens_details.cached_tokens"),
 	} {
 		if nested.Exists() {
-			return max(int(nested.Int()), 0)
+			return max(int(nested.Int()), 0), true
 		}
 	}
 
-	return firstPositiveGJSONInt(
+	present := false
+	for _, candidate := range []gjson.Result{
 		value.Get("cache_read_input_tokens"),
 		value.Get("cache_read_tokens"),
 		value.Get("cached_tokens"),
-	)
+	} {
+		if !candidate.Exists() {
+			continue
+		}
+		present = true
+		if tokens := int(candidate.Int()); tokens > 0 {
+			return tokens, true
+		}
+	}
+	return 0, present
 }
 
 func openAICacheCreationTokensFromUsage(value gjson.Result) int {
@@ -1112,8 +1189,16 @@ func openAICacheCreationTokensFromUsage(value gjson.Result) int {
 }
 
 func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, err
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -1176,8 +1261,6 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI namespace response: %w", err)
 	}
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
 	contentType := "application/json"
 	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
 		if upstreamType := resp.Header.Get("Content-Type"); upstreamType != "" {
@@ -1185,8 +1268,14 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+			return nil
+		}
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
 
 	return &openaiNonStreamingResult{
@@ -1270,8 +1359,6 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		body = []byte(bodyText)
 	}
 
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
 	contentType := "application/json; charset=utf-8"
 	if !ok {
 		contentType = resp.Header.Get("Content-Type")
@@ -1279,8 +1366,14 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	if writeErr := writeOpenAIFinalResponse(openAIUpstreamResponseContext(resp), c, func() error {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+			return nil
+		}
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
 
 	return &openaiNonStreamingResult{
@@ -1393,21 +1486,26 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		message = "Upstream returned an invalid non-streaming response"
 	}
 	setOpsUpstreamError(c, http.StatusBadGateway, message, "")
-	// body-signal compact 心跳可能已把响应头提交为 200，此时只能以
-	// response.failed 终止事件回传错误，不能再写 JSON+状态码。
-	if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
-		writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", message)
-		return fmt.Errorf("non-streaming openai protocol error: %s", message)
+	protocolErr := fmt.Errorf("non-streaming openai protocol error: %s", message)
+	if writeErr := writeOpenAIFinalResponse(openAIUpstreamResponseContext(resp), c, func() error {
+		// body-signal compact 心跳可能已把响应头提交为 200，此时只能以
+		// response.failed 终止事件回传错误，不能再写 JSON+状态码。
+		if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+			writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", message)
+			return nil
+		}
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		return renderOpenAIFinalJSON(c, http.StatusBadGateway, gin.H{
+			"error": gin.H{
+				"type":    "upstream_error",
+				"message": message,
+			},
+		})
+	}); writeErr != nil {
+		return writeErr
 	}
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	c.JSON(http.StatusBadGateway, gin.H{
-		"error": gin.H{
-			"type":    "upstream_error",
-			"message": message,
-		},
-	})
-	return fmt.Errorf("non-streaming openai protocol error: %s", message)
+	return protocolErr
 }
 
 func extractCodexFinalResponse(body string) ([]byte, bool) {

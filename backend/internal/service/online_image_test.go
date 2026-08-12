@@ -31,6 +31,12 @@ type onlineImageAccountRepoStub struct {
 	byGroup map[int64][]Account
 }
 
+type onlineImageChannelRepoStub struct {
+	ChannelRepository
+	channels       []Channel
+	groupPlatforms map[int64]string
+}
+
 type onlineImageAPIKeyRepoStub struct {
 	APIKeyRepository
 	key *APIKey
@@ -43,6 +49,18 @@ func (s *onlineImageAPIKeyRepoStub) GetByID(context.Context, int64) (*APIKey, er
 
 func (s *onlineImageAccountRepoStub) ListSchedulableByGroupID(_ context.Context, groupID int64) ([]Account, error) {
 	return append([]Account(nil), s.byGroup[groupID]...), nil
+}
+
+func (s *onlineImageChannelRepoStub) ListAll(context.Context) ([]Channel, error) {
+	return append([]Channel(nil), s.channels...), nil
+}
+
+func (s *onlineImageChannelRepoStub) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
+	platforms := make(map[int64]string, len(s.groupPlatforms))
+	for groupID, platform := range s.groupPlatforms {
+		platforms[groupID] = platform
+	}
+	return platforms, nil
 }
 
 func TestOnlineImageListModelsReturnsOnlyBindableEnabledImageModels(t *testing.T) {
@@ -96,7 +114,7 @@ func TestOnlineImageListModelsAppliesGenerationEndpointRestriction(t *testing.T)
 		groupRepo: &onlineImageGroupRepoStub{groups: groups},
 	}
 	gateway := &GatewayService{accountRepo: &onlineImageAccountRepoStub{byGroup: accounts}}
-	channelSvc := newTestChannelService(makeStandardRepo(Channel{
+	channelSvc := NewChannelService(&onlineImageChannelRepoStub{channels: []Channel{{
 		ID:                 1,
 		Status:             StatusActive,
 		GroupIDs:           []int64{1},
@@ -107,7 +125,7 @@ func TestOnlineImageListModelsAppliesGenerationEndpointRestriction(t *testing.T)
 			Models:           []string{"gpt-image-2"},
 			AllowedEndpoints: []ChannelModelEndpoint{ChannelModelEndpointOpenAIImagesEdits},
 		}},
-	}, map[int64]string{1: PlatformOpenAI}))
+	}}, groupPlatforms: map[int64]string{1: PlatformOpenAI}}, nil, nil, nil)
 	svc := NewOnlineImageService(apiKeys, gateway, channelSvc)
 
 	models, err := svc.ListModels(context.Background(), 9)

@@ -64,12 +64,16 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	logCodexCLIOnlyDetection(ctx, c, account, getAPIKeyIDFromContext(c), restrictionResult, body)
 	if restrictionResult.Enabled && !restrictionResult.Matched {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"type":    "forbidden_error",
-				"message": "This account only allows Codex official clients",
-			},
-		})
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			return renderOpenAIFinalJSON(c, http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "forbidden_error",
+					"message": "This account only allows Codex official clients",
+				},
+			})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
 	}
 
@@ -242,7 +246,12 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		var blocked *OpenAIFastBlockedError
 		if errors.As(policyErr, &blocked) {
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", blocked.Message)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeChatCompletionsError(c, http.StatusForbidden, "permission_error", blocked.Message)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, policyErr
 	}
@@ -411,6 +420,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
+	attemptCtx := openAIUpstreamResponseContext(resp)
 
 	finalResponse, usage, acc, err := s.readOpenAICompatBufferedTerminal(resp, "openai chat_completions buffered", requestID)
 	if err != nil {
@@ -418,7 +428,12 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	}
 
 	if finalResponse == nil {
-		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
+			return nil
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream stream ended without terminal event")
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -443,7 +458,12 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			if clientMsg == "" {
 				clientMsg = "Request blocked by upstream cyber-security policy"
 			}
-			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)
@@ -459,11 +479,20 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			if errMsg == "" {
 				errMsg = message
 			}
-			MarkResponseCommitted(c)
-			writeChatCompletionsError(c, status, errType, errMsg)
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				writeChatCompletionsError(c, status, errType, errMsg)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
-		writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream response failed: %s", message)
 	}
 
@@ -473,15 +502,18 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	chatResp := apicompat.ResponsesToChatCompletions(finalResponse, originalModel)
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
+		// 非流式响应必须为标准 JSON。上游被强制流式，其响应头 Content-Type 为
+		// text/event-stream，会经 WriteFilteredHeaders 透传进来；而 JSON render 仅在
+		// 头不存在时才设置，故这里显式覆盖回 JSON。
+		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		return renderOpenAIFinalJSON(c, http.StatusOK, chatResp)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
-	// 非流式响应必须为标准 JSON。上游被强制流式，其响应头 Content-Type 为
-	// text/event-stream，会经 WriteFilteredHeaders 透传进来；而 c.JSON 走 Gin 的
-	// writeContentType 仅在头不存在时才设置，无法覆盖。这里显式 Set 强制改回 JSON，
-	// 否则下游"看头判流式"的中间层（如 new-api）会把本应聚合的 JSON 当成 SSE 处理。
-	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	c.JSON(http.StatusOK, chatResp)
 
 	return &OpenAIForwardResult{
 		RequestID:                     requestID,
@@ -510,6 +542,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
+	attemptCtx := context.Background()
+	if resp.Request != nil {
+		attemptCtx = resp.Request.Context()
+	}
 
 	state := apicompat.NewResponsesEventToChatState()
 	state.Model = originalModel
@@ -519,10 +555,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 	var usage OpenAIUsage
 	var firstTokenMs *int
-	firstChunk := true
 	clientDisconnected := false
 	clientOutputStarted := false
 	pendingSSE := make([]string, 0, 4)
+	pendingSemanticOutput := false
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var streamFailoverErr *UpstreamFailoverError
 	var streamNonFailoverErr error
@@ -563,12 +599,6 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 
 	processDataLine := func(payload string) bool {
-		if firstChunk {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
-
 		var event apicompat.ResponsesStreamEvent
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
 			logger.L().Warn("openai chat_completions stream: failed to parse event",
@@ -588,6 +618,12 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if event.Response != nil && event.Response.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
 			}
+			switch strings.TrimSpace(event.Type) {
+			case "response.completed", "response.done":
+				MarkOpenAIUpstreamAttemptSucceeded(attemptCtx)
+			default:
+				MarkOpenAIUpstreamAttemptFailed(attemptCtx)
+			}
 		}
 		if strings.TrimSpace(event.Type) == "response.failed" {
 			payloadBytes := []byte(payload)
@@ -606,16 +642,24 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				})
 				if !clientDisconnected {
 					// 被 refusal 检测扣留的 pendingSSE 有意丢弃——cyber 拦截优先于部分内容下发。
-					writeStreamHeaders()
 					clientMsg := msg
 					if clientMsg == "" {
 						clientMsg = "Request blocked by upstream cyber-security policy"
 					}
-					if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, clientMsg)); err == nil {
-						_, _ = fmt.Fprint(c.Writer, "data: [DONE]\n\n")
+					if writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+						writeStreamHeaders()
+						if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, clientMsg)); err != nil {
+							return err
+						}
+						if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+							return err
+						}
 						if fl, ok := c.Writer.(http.Flusher); ok {
 							fl.Flush()
 						}
+						return nil
+					}); writeErr != nil {
+						streamNonFailoverErr = writeErr
 					}
 					// 无条件置位：成功路径防 finalizeStream 重复 [DONE]；写失败意味着连接已不可写，
 					// finalizeStream 的 [DONE] 同样发不出去，统一抑制。
@@ -638,7 +682,6 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					errMsg = defaultMsg
 				}
 				defaultStatus, defaultErrType, defaultMsg = status, errType, errMsg
-				MarkResponseCommitted(c)
 			}
 			errorPayload, _ := json.Marshal(gin.H{
 				"error": gin.H{
@@ -646,25 +689,57 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					"message": defaultMsg,
 				},
 			})
-			if c != nil && c.Writer != nil && !c.Writer.Written() {
-				writeChatCompletionsError(c, defaultStatus, defaultErrType, defaultMsg)
-				clientOutputStarted = true
-			} else if c != nil && c.Writer != nil && !clientDisconnected {
-				if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", errorPayload); err != nil {
+			if c != nil && c.Writer != nil && !clientDisconnected {
+				writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+					MarkResponseCommitted(c)
+					if !c.Writer.Written() {
+						writeChatCompletionsError(c, defaultStatus, defaultErrType, defaultMsg)
+						return nil
+					}
+					if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", errorPayload); err != nil {
+						return err
+					}
+					c.Writer.Flush()
+					return nil
+				})
+				if writeErr != nil {
 					clientDisconnected = true
+					streamNonFailoverErr = writeErr
 					logger.L().Info("openai chat_completions stream: client disconnected while writing upstream error",
 						zap.String("request_id", requestID),
 					)
+				} else {
+					clientOutputStarted = true
 				}
 			}
-			if !clientDisconnected {
-				c.Writer.Flush()
+			if streamNonFailoverErr == nil {
+				streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", message)
 			}
-			streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", message)
 			return true
 		}
 
 		chunks := apicompat.ResponsesEventToChatChunks(&event, state)
+		startsSemanticOutput := openAIChatChunksStartSemanticOutput(chunks)
+		if firstTokenMs == nil && startsSemanticOutput {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		semanticWrite := pendingSemanticOutput || startsSemanticOutput
+		finalWrite := isTerminalEvent && !semanticWrite
+		finishOutputDelivery := func(bool) {}
+		if (semanticWrite || finalWrite) && !clientDisconnected {
+			var allowed bool
+			if semanticWrite {
+				finishOutputDelivery, allowed = TryBeginOpenAIFirstSemanticOutputDelivery(attemptCtx, time.Since(startTime))
+			} else {
+				finishOutputDelivery, allowed = TryBeginOpenAIFinalOutputDelivery(attemptCtx)
+			}
+			if !allowed {
+				streamNonFailoverErr = openAIFirstSemanticOutputDeliveryRejectedError(attemptCtx)
+				return true
+			}
+		}
+		deliveredOutput := false
 		if !clientDisconnected {
 			for _, chunk := range chunks {
 				refusalDetector.ObserveChatChunk(chunk)
@@ -678,6 +753,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				}
 				if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
 					pendingSSE = append(pendingSSE, sse)
+					pendingSemanticOutput = pendingSemanticOutput || openAIChatChunksStartSemanticOutput([]apicompat.ChatCompletionsChunk{chunk})
 					continue
 				}
 				if !clientOutputStarted {
@@ -693,6 +769,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					}
 					pendingSSE = pendingSSE[:0]
 					clientOutputStarted = !clientDisconnected
+					if clientOutputStarted {
+						pendingSemanticOutput = false
+					}
 					if clientDisconnected {
 						break
 					}
@@ -708,7 +787,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 		if len(chunks) > 0 && !clientDisconnected && clientOutputStarted {
 			c.Writer.Flush()
+			deliveredOutput = semanticWrite || finalWrite
 		}
+		finishOutputDelivery(deliveredOutput)
 		return isTerminalEvent
 	}
 
@@ -723,6 +804,26 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			return resultWithUsage(), streamNonFailoverErr
 		}
 		if finalChunks := apicompat.FinalizeResponsesChatStream(state); len(finalChunks) > 0 && !clientDisconnected {
+			startsSemanticOutput := openAIChatChunksStartSemanticOutput(finalChunks)
+			if firstTokenMs == nil && startsSemanticOutput {
+				ms := int(time.Since(startTime).Milliseconds())
+				firstTokenMs = &ms
+			}
+			semanticWrite := pendingSemanticOutput || startsSemanticOutput
+			finalWrite := !semanticWrite
+			finishOutputDelivery := func(bool) {}
+			if semanticWrite || finalWrite {
+				var allowed bool
+				if semanticWrite {
+					finishOutputDelivery, allowed = TryBeginOpenAIFirstSemanticOutputDelivery(attemptCtx, time.Since(startTime))
+				} else {
+					finishOutputDelivery, allowed = TryBeginOpenAIFinalOutputDelivery(attemptCtx)
+				}
+				if !allowed {
+					return resultWithUsage(), openAIFirstSemanticOutputDeliveryRejectedError(attemptCtx)
+				}
+			}
+			deliveredOutput := false
 			for _, chunk := range finalChunks {
 				refusalDetector.ObserveChatChunk(chunk)
 				sse, err := apicompat.ChatChunkToSSE(chunk)
@@ -731,6 +832,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				}
 				if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
 					pendingSSE = append(pendingSSE, sse)
+					pendingSemanticOutput = pendingSemanticOutput || openAIChatChunksStartSemanticOutput([]apicompat.ChatCompletionsChunk{chunk})
 					continue
 				}
 				if !clientOutputStarted {
@@ -746,6 +848,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					}
 					pendingSSE = pendingSSE[:0]
 					clientOutputStarted = !clientDisconnected
+					if clientOutputStarted {
+						pendingSemanticOutput = false
+					}
 					if clientDisconnected {
 						break
 					}
@@ -758,12 +863,25 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					break
 				}
 			}
+			if !clientDisconnected && clientOutputStarted {
+				c.Writer.Flush()
+				deliveredOutput = semanticWrite || finalWrite
+			}
+			finishOutputDelivery(deliveredOutput)
 		}
 		if !clientDisconnected && !clientOutputStarted {
 			if refusalDetector.IsSilentRefusal() {
 				return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
 			}
 			if len(pendingSSE) > 0 {
+				finishSemanticDelivery := func(bool) {}
+				if pendingSemanticOutput {
+					var allowed bool
+					finishSemanticDelivery, allowed = TryBeginOpenAIFirstSemanticOutputDelivery(attemptCtx, time.Since(startTime))
+					if !allowed {
+						return resultWithUsage(), openAIFirstSemanticOutputDeliveryRejectedError(attemptCtx)
+					}
+				}
 				writeStreamHeaders()
 				for _, pending := range pendingSSE {
 					if _, err := fmt.Fprint(c.Writer, pending); err != nil {
@@ -776,21 +894,31 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				}
 				pendingSSE = pendingSSE[:0]
 				clientOutputStarted = !clientDisconnected
+				if clientOutputStarted {
+					c.Writer.Flush()
+				}
+				finishSemanticDelivery(clientOutputStarted && pendingSemanticOutput)
+				if clientOutputStarted {
+					pendingSemanticOutput = false
+				}
 			}
 		}
 		// Send [DONE] sentinel
 		if !clientDisconnected {
-			writeStreamHeaders()
-			if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+			if writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+				writeStreamHeaders()
+				if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+					return err
+				}
+				c.Writer.Flush()
+				return nil
+			}); writeErr != nil {
 				clientDisconnected = true
 				logger.L().Info("openai chat_completions stream: client disconnected during done flush",
 					zap.String("request_id", requestID),
 				)
 			}
 			clientOutputStarted = !clientDisconnected
-		}
-		if !clientDisconnected {
-			c.Writer.Flush()
 		}
 		return resultWithUsage(), nil
 	}
@@ -968,6 +1096,23 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			c.Writer.Flush()
 		}
 	}
+}
+
+func openAIChatChunksStartSemanticOutput(chunks []apicompat.ChatCompletionsChunk) bool {
+	for _, chunk := range chunks {
+		for _, choice := range chunk.Choices {
+			if choice.Delta.Content != nil && strings.TrimSpace(*choice.Delta.Content) != "" {
+				return true
+			}
+			if choice.Delta.ReasoningContent != nil && strings.TrimSpace(*choice.Delta.ReasoningContent) != "" {
+				return true
+			}
+			if len(choice.Delta.ToolCalls) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeChatCompletionsError writes an error response in OpenAI Chat Completions format.

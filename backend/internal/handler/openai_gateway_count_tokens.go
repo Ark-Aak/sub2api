@@ -145,7 +145,8 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	requestStart := time.Now()
 	// count_tokens 不计费：显式豁免利润门，避免高倍率账号池被门排除后连
 	// token 计数都返回 no available accounts。
-	c.Request = c.Request.WithContext(service.WithOpenAIProfitControlSuppressed(c.Request.Context()))
+	countTokensCtx := service.WithOpenAIAdmissionPolicyDisabled(c.Request.Context())
+	c.Request = c.Request.WithContext(service.WithOpenAIProfitControlSuppressed(countTokensCtx))
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
 	currentRoutingModel := routingModel
 	if preferredMappedModel != "" {
@@ -176,6 +177,9 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		h.anthropicErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
 		return
 	}
+	// count_tokens is a stateless, non-billed metadata operation. It cannot
+	// produce a semantic completion that would resolve a half-open health probe.
+	h.cancelOpenAISelectionHealthProbe(c.Request.Context(), selection)
 	if selection == nil || selection.Account == nil {
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 		if !cls.ModelNotFound {
@@ -186,10 +190,24 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	}
 
 	account := selection.Account
-	setOpsSelectedAccount(c, account.ID, account.Platform)
 	if selection.Acquired && selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+		verdict := h.gatewayService.RevalidateOpenAIAccountSelection(c.Request.Context(), selection)
+		selection.ReleaseFunc()
+		selection.ReleaseFunc = nil
+		if !verdict.Eligible {
+			reqLog.Info("openai_count_tokens.account_slot_post_acquire_rejected",
+				zap.Int64("account_id", account.ID),
+				zap.String("reason", verdict.Reason),
+				zap.Bool("must_reacquire", verdict.MustReacquire),
+			)
+			markOpsRoutingCapacityLimited(c)
+			h.anthropicErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
+			return
+		}
+		account = verdict.Account
+		selection.Account = verdict.Account
 	}
+	setOpsSelectedAccount(c, account.ID, account.Platform)
 	forwardBody := mappedBodyForMessages(channelMapping.Mapped, channelMapping.MappedModel)
 	defaultMappedModel := preferredMappedModel
 

@@ -226,7 +226,14 @@ type OpenAIUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
-	ImageOutputTokens        int `json:"image_output_tokens,omitempty"`
+	// CacheReadInputTokensPresent distinguishes an explicit upstream zero from
+	// an endpoint/provider that emitted no cache telemetry at all.
+	CacheReadInputTokensPresent bool `json:"-"`
+	ImageOutputTokens           int  `json:"image_output_tokens,omitempty"`
+}
+
+func (u OpenAIUsage) HasCacheReadInputTelemetry() bool {
+	return u.CacheReadInputTokensPresent || u.CacheReadInputTokens > 0
 }
 
 // OpenAIForwardResult represents the result of forwarding

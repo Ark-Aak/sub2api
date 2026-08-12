@@ -16,6 +16,653 @@ export interface DefaultSubscriptionSetting {
   validity_days: number;
 }
 
+export type OpenAIAdmissionPolicyMode = "off" | "shadow" | "active";
+export type OpenAIAdmissionWaitStrategy = "fixed_account" | "dynamic_reschedule";
+
+export interface OpenAIAdmissionPolicySettings {
+  version: number;
+  mode: OpenAIAdmissionPolicyMode;
+  admission: {
+    max_reselect_attempts: number;
+    require_fresh_slot: boolean;
+    reserve_before_forward: boolean;
+    wait_strategy: OpenAIAdmissionWaitStrategy;
+    total_wait_timeout_ms: number;
+    wait_slice_ms: number;
+  };
+  lease: {
+    renew_interval_seconds: number;
+    operation_timeout_ms: number;
+    fail_closed_after_seconds: number;
+    upstream_drain_timeout_seconds: number;
+    disconnect_policy: "hold_until_upstream_drain";
+    lease_lost_policy: "abort_before_output_drain_after_output";
+  };
+  sticky: {
+    min_samples: number;
+    sample_window: number;
+    sample_max_age_seconds: number;
+    absolute_ttft_ms: number;
+    relative_ttft_multiplier: number;
+    error_rate_threshold: number;
+    consecutive_slow: number;
+    slow_count: number;
+    slow_window: number;
+    cooldown_seconds: number;
+    max_cooldown_seconds: number;
+    availability_fallback: boolean;
+    slow_ttft_session_migration_enabled: boolean;
+    error_rate_global_circuit_enabled: boolean;
+    commit_point: "first_semantic_output";
+    mutation_mode: "versioned_cas";
+    conflict_policy: "preserve_current";
+  };
+  rollout: {
+    group_allowlist: number[];
+    percentage: number;
+    shadow_log_sample_rate: number;
+  };
+  cache_protection: {
+    enabled: boolean;
+    hot_session_min_cached_tokens: number;
+    hot_session_min_cache_hit_rate: number;
+    hot_session_ttft_multiplier: number;
+    cold_migration_samples_to_skip: number;
+    cache_telemetry_pending_seconds: number;
+  };
+  migration: {
+    minimum_backup_residence_seconds: number;
+    migration_cooldown_seconds: number;
+    stable_backup_ttl_seconds: number;
+    minimum_backup_health_samples: number;
+    maximum_backup_cost_multiplier: number;
+  };
+  auto_rollback: {
+    enabled: boolean;
+    evaluation_window_seconds: number;
+    minimum_requests: number;
+    maximum_lease_loss_rate: number;
+    maximum_error_rate_increase: number;
+    maximum_ttft_p95_multiplier: number;
+    maximum_cache_hit_rate_drop: number;
+    maximum_upstream_cost_rate_increase: number;
+  };
+}
+
+export type OpenAIAdmissionPolicySettingsInput = Partial<
+  Omit<
+    OpenAIAdmissionPolicySettings,
+    | "admission"
+    | "lease"
+    | "sticky"
+    | "rollout"
+    | "cache_protection"
+    | "migration"
+    | "auto_rollback"
+  >
+> & {
+  admission?: Partial<OpenAIAdmissionPolicySettings["admission"]>;
+  lease?: Partial<OpenAIAdmissionPolicySettings["lease"]>;
+  sticky?: Partial<OpenAIAdmissionPolicySettings["sticky"]>;
+  rollout?: Partial<OpenAIAdmissionPolicySettings["rollout"]>;
+  cache_protection?: Partial<OpenAIAdmissionPolicySettings["cache_protection"]>;
+  migration?: Partial<OpenAIAdmissionPolicySettings["migration"]>;
+  auto_rollback?: Partial<OpenAIAdmissionPolicySettings["auto_rollback"]>;
+};
+
+export function defaultOpenAIAdmissionPolicySettings(): OpenAIAdmissionPolicySettings {
+  return {
+    version: 1,
+    mode: "off",
+    admission: {
+      max_reselect_attempts: 3,
+      require_fresh_slot: true,
+      reserve_before_forward: true,
+      wait_strategy: "dynamic_reschedule",
+      total_wait_timeout_ms: 45_000,
+      wait_slice_ms: 5_000,
+    },
+    lease: {
+      renew_interval_seconds: 10,
+      operation_timeout_ms: 500,
+      fail_closed_after_seconds: 30,
+      upstream_drain_timeout_seconds: 30,
+      disconnect_policy: "hold_until_upstream_drain",
+      lease_lost_policy: "abort_before_output_drain_after_output",
+    },
+    sticky: {
+      min_samples: 8,
+      sample_window: 16,
+      sample_max_age_seconds: 1_800,
+      absolute_ttft_ms: 8_000,
+      relative_ttft_multiplier: 2,
+      error_rate_threshold: 0.5,
+      consecutive_slow: 3,
+      slow_count: 5,
+      slow_window: 8,
+      cooldown_seconds: 300,
+      max_cooldown_seconds: 1_800,
+      availability_fallback: true,
+      slow_ttft_session_migration_enabled: true,
+      error_rate_global_circuit_enabled: true,
+      commit_point: "first_semantic_output",
+      mutation_mode: "versioned_cas",
+      conflict_policy: "preserve_current",
+    },
+    rollout: {
+      group_allowlist: [],
+      percentage: 0,
+      shadow_log_sample_rate: 0.05,
+    },
+    cache_protection: {
+      enabled: true,
+      hot_session_min_cached_tokens: 2_048,
+      hot_session_min_cache_hit_rate: 0.25,
+      hot_session_ttft_multiplier: 1.5,
+      cold_migration_samples_to_skip: 1,
+      cache_telemetry_pending_seconds: 120,
+    },
+    migration: {
+      minimum_backup_residence_seconds: 300,
+      migration_cooldown_seconds: 600,
+      stable_backup_ttl_seconds: 1_800,
+      minimum_backup_health_samples: 4,
+      maximum_backup_cost_multiplier: 1.25,
+    },
+    auto_rollback: {
+      enabled: false,
+      evaluation_window_seconds: 300,
+      minimum_requests: 100,
+      maximum_lease_loss_rate: 0.01,
+      maximum_error_rate_increase: 0.05,
+      maximum_ttft_p95_multiplier: 1.5,
+      maximum_cache_hit_rate_drop: 0.1,
+      maximum_upstream_cost_rate_increase: 0.2,
+    },
+  };
+}
+
+export function normalizeOpenAIAdmissionPolicySettings(
+  input?: OpenAIAdmissionPolicySettingsInput | null,
+): OpenAIAdmissionPolicySettings {
+  const defaults = defaultOpenAIAdmissionPolicySettings();
+  if (!input) return defaults;
+
+  return {
+    ...defaults,
+    ...input,
+    admission: { ...defaults.admission, ...input.admission },
+    lease: { ...defaults.lease, ...input.lease },
+    sticky: { ...defaults.sticky, ...input.sticky },
+    rollout: {
+      ...defaults.rollout,
+      ...input.rollout,
+      group_allowlist: Array.isArray(input.rollout?.group_allowlist)
+        ? [...input.rollout.group_allowlist]
+        : [],
+    },
+    cache_protection: {
+      ...defaults.cache_protection,
+      ...input.cache_protection,
+    },
+    migration: { ...defaults.migration, ...input.migration },
+    auto_rollback: {
+      ...defaults.auto_rollback,
+      ...input.auto_rollback,
+      // The backend intentionally rejects enabled=true until a rollback
+      // evaluator exists; never revive a stale optimistic value in the UI.
+      enabled: false,
+    },
+  };
+}
+
+export function parseOpenAIAdmissionGroupAllowlist(input: string): number[] | null {
+  const trimmed = input.trim();
+  if (!trimmed) return [];
+  const tokens = trimmed.split(/[\s,，;]+/).filter(Boolean);
+  const groupIDs: number[] = [];
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) return null;
+    const value = Number(token);
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    groupIDs.push(value);
+  }
+  return [...new Set(groupIDs)];
+}
+
+export type OpenAIAdmissionPolicyValidationIssue =
+  | {
+      kind: "unsupported_value";
+      field: string;
+    }
+  | {
+      kind: "integer_range" | "number_range";
+      field: string;
+      min: number;
+      max: number;
+    }
+  | {
+      kind: "not_greater_than" | "less_than" | "not_less_than";
+      field: string;
+      limit_field: string;
+    }
+  | {
+      kind: "group_allowlist";
+    };
+
+function openAIAdmissionIntegerRangeIssue(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+): OpenAIAdmissionPolicyValidationIssue | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < min ||
+    value > max
+  ) {
+    return { kind: "integer_range", field, min, max };
+  }
+  return null;
+}
+
+function openAIAdmissionNumberRangeIssue(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+): OpenAIAdmissionPolicyValidationIssue | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max
+  ) {
+    return { kind: "number_range", field, min, max };
+  }
+  return null;
+}
+
+/**
+ * Mirrors the backend policy validator so the novalidate settings form never
+ * sends blank, fractional-integer, out-of-range, or internally inconsistent
+ * policy values. The first issue follows backend validation order.
+ */
+export function getOpenAIAdmissionPolicyValidationIssue(
+  settings: OpenAIAdmissionPolicySettings,
+): OpenAIAdmissionPolicyValidationIssue | null {
+  let issue: OpenAIAdmissionPolicyValidationIssue | null;
+
+  if (settings.version !== 1) {
+    return { kind: "unsupported_value", field: "version" };
+  }
+  if (!(["off", "shadow", "active"] as string[]).includes(settings.mode)) {
+    return { kind: "unsupported_value", field: "mode" };
+  }
+
+  const admission = settings.admission;
+  issue = openAIAdmissionIntegerRangeIssue(
+    admission.max_reselect_attempts,
+    "admission.max_reselect_attempts",
+    0,
+    8,
+  );
+  if (issue) return issue;
+  if (!(["fixed_account", "dynamic_reschedule"] as string[]).includes(admission.wait_strategy)) {
+    return { kind: "unsupported_value", field: "admission.wait_strategy" };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    admission.total_wait_timeout_ms,
+    "admission.total_wait_timeout_ms",
+    1_000,
+    300_000,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    admission.wait_slice_ms,
+    "admission.wait_slice_ms",
+    100,
+    30_000,
+  );
+  if (issue) return issue;
+  if (admission.wait_slice_ms > admission.total_wait_timeout_ms) {
+    return {
+      kind: "not_greater_than",
+      field: "admission.wait_slice_ms",
+      limit_field: "admission.total_wait_timeout_ms",
+    };
+  }
+  if (admission.require_fresh_slot !== true) {
+    return { kind: "unsupported_value", field: "admission.require_fresh_slot" };
+  }
+  if (admission.reserve_before_forward !== true) {
+    return { kind: "unsupported_value", field: "admission.reserve_before_forward" };
+  }
+
+  const lease = settings.lease;
+  issue = openAIAdmissionIntegerRangeIssue(
+    lease.renew_interval_seconds,
+    "lease.renew_interval_seconds",
+    5,
+    600,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    lease.operation_timeout_ms,
+    "lease.operation_timeout_ms",
+    50,
+    5_000,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    lease.fail_closed_after_seconds,
+    "lease.fail_closed_after_seconds",
+    5,
+    1_800,
+  );
+  if (issue) return issue;
+  if (lease.renew_interval_seconds >= lease.fail_closed_after_seconds) {
+    return {
+      kind: "less_than",
+      field: "lease.renew_interval_seconds",
+      limit_field: "lease.fail_closed_after_seconds",
+    };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    lease.upstream_drain_timeout_seconds,
+    "lease.upstream_drain_timeout_seconds",
+    1,
+    600,
+  );
+  if (issue) return issue;
+  if (lease.disconnect_policy !== "hold_until_upstream_drain") {
+    return { kind: "unsupported_value", field: "lease.disconnect_policy" };
+  }
+  if (lease.lease_lost_policy !== "abort_before_output_drain_after_output") {
+    return { kind: "unsupported_value", field: "lease.lease_lost_policy" };
+  }
+
+  const sticky = settings.sticky;
+  issue = openAIAdmissionIntegerRangeIssue(sticky.min_samples, "sticky.min_samples", 1, 100);
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(sticky.sample_window, "sticky.sample_window", 8, 64);
+  if (issue) return issue;
+  if (sticky.min_samples > sticky.sample_window) {
+    return {
+      kind: "not_greater_than",
+      field: "sticky.min_samples",
+      limit_field: "sticky.sample_window",
+    };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    sticky.sample_max_age_seconds,
+    "sticky.sample_max_age_seconds",
+    30,
+    86_400,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    sticky.absolute_ttft_ms,
+    "sticky.absolute_ttft_ms",
+    100,
+    120_000,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    sticky.relative_ttft_multiplier,
+    "sticky.relative_ttft_multiplier",
+    1,
+    10,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    sticky.error_rate_threshold,
+    "sticky.error_rate_threshold",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    sticky.consecutive_slow,
+    "sticky.consecutive_slow",
+    1,
+    64,
+  );
+  if (issue) return issue;
+  if (sticky.consecutive_slow > sticky.sample_window) {
+    return {
+      kind: "not_greater_than",
+      field: "sticky.consecutive_slow",
+      limit_field: "sticky.sample_window",
+    };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(sticky.slow_window, "sticky.slow_window", 1, 64);
+  if (issue) return issue;
+  if (sticky.slow_window > sticky.sample_window) {
+    return {
+      kind: "not_greater_than",
+      field: "sticky.slow_window",
+      limit_field: "sticky.sample_window",
+    };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(sticky.slow_count, "sticky.slow_count", 1, 64);
+  if (issue) return issue;
+  if (sticky.slow_count > sticky.slow_window) {
+    return {
+      kind: "not_greater_than",
+      field: "sticky.slow_count",
+      limit_field: "sticky.slow_window",
+    };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    sticky.cooldown_seconds,
+    "sticky.cooldown_seconds",
+    1,
+    86_400,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    sticky.max_cooldown_seconds,
+    "sticky.max_cooldown_seconds",
+    1,
+    604_800,
+  );
+  if (issue) return issue;
+  if (sticky.max_cooldown_seconds < sticky.cooldown_seconds) {
+    return {
+      kind: "not_less_than",
+      field: "sticky.max_cooldown_seconds",
+      limit_field: "sticky.cooldown_seconds",
+    };
+  }
+  if (typeof sticky.availability_fallback !== "boolean") {
+    return { kind: "unsupported_value", field: "sticky.availability_fallback" };
+  }
+  if (typeof sticky.slow_ttft_session_migration_enabled !== "boolean") {
+    return { kind: "unsupported_value", field: "sticky.slow_ttft_session_migration_enabled" };
+  }
+  if (typeof sticky.error_rate_global_circuit_enabled !== "boolean") {
+    return { kind: "unsupported_value", field: "sticky.error_rate_global_circuit_enabled" };
+  }
+  if (sticky.commit_point !== "first_semantic_output") {
+    return { kind: "unsupported_value", field: "sticky.commit_point" };
+  }
+  if (sticky.mutation_mode !== "versioned_cas") {
+    return { kind: "unsupported_value", field: "sticky.mutation_mode" };
+  }
+  if (sticky.conflict_policy !== "preserve_current") {
+    return { kind: "unsupported_value", field: "sticky.conflict_policy" };
+  }
+
+  const rollout = settings.rollout;
+  issue = openAIAdmissionIntegerRangeIssue(rollout.percentage, "rollout.percentage", 0, 100);
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    rollout.shadow_log_sample_rate,
+    "rollout.shadow_log_sample_rate",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  if (!Array.isArray(rollout.group_allowlist)) {
+    return { kind: "group_allowlist" };
+  }
+  const seenGroupIDs = new Set<number>();
+  for (const groupID of rollout.group_allowlist) {
+    if (!Number.isSafeInteger(groupID) || groupID < 0 || seenGroupIDs.has(groupID)) {
+      return { kind: "group_allowlist" };
+    }
+    seenGroupIDs.add(groupID);
+  }
+
+  const cacheProtection = settings.cache_protection;
+  if (typeof cacheProtection.enabled !== "boolean") {
+    return { kind: "unsupported_value", field: "cache_protection.enabled" };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    cacheProtection.hot_session_min_cached_tokens,
+    "cache_protection.hot_session_min_cached_tokens",
+    0,
+    100_000_000,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    cacheProtection.hot_session_min_cache_hit_rate,
+    "cache_protection.hot_session_min_cache_hit_rate",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    cacheProtection.hot_session_ttft_multiplier,
+    "cache_protection.hot_session_ttft_multiplier",
+    1,
+    10,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    cacheProtection.cold_migration_samples_to_skip,
+    "cache_protection.cold_migration_samples_to_skip",
+    0,
+    10,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    cacheProtection.cache_telemetry_pending_seconds,
+    "cache_protection.cache_telemetry_pending_seconds",
+    1,
+    3_600,
+  );
+  if (issue) return issue;
+
+  const migration = settings.migration;
+  issue = openAIAdmissionIntegerRangeIssue(
+    migration.minimum_backup_residence_seconds,
+    "migration.minimum_backup_residence_seconds",
+    0,
+    86_400,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    migration.migration_cooldown_seconds,
+    "migration.migration_cooldown_seconds",
+    0,
+    604_800,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    migration.stable_backup_ttl_seconds,
+    "migration.stable_backup_ttl_seconds",
+    30,
+    604_800,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    migration.minimum_backup_health_samples,
+    "migration.minimum_backup_health_samples",
+    0,
+    64,
+  );
+  if (issue) return issue;
+  if (migration.minimum_backup_health_samples > sticky.sample_window) {
+    return {
+      kind: "not_greater_than",
+      field: "migration.minimum_backup_health_samples",
+      limit_field: "sticky.sample_window",
+    };
+  }
+  issue = openAIAdmissionNumberRangeIssue(
+    migration.maximum_backup_cost_multiplier,
+    "migration.maximum_backup_cost_multiplier",
+    1,
+    10,
+  );
+  if (issue) return issue;
+
+  const rollback = settings.auto_rollback;
+  if (rollback.enabled !== false) {
+    return { kind: "unsupported_value", field: "auto_rollback.enabled" };
+  }
+  issue = openAIAdmissionIntegerRangeIssue(
+    rollback.evaluation_window_seconds,
+    "auto_rollback.evaluation_window_seconds",
+    30,
+    86_400,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionIntegerRangeIssue(
+    rollback.minimum_requests,
+    "auto_rollback.minimum_requests",
+    1,
+    1_000_000,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    rollback.maximum_lease_loss_rate,
+    "auto_rollback.maximum_lease_loss_rate",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    rollback.maximum_error_rate_increase,
+    "auto_rollback.maximum_error_rate_increase",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    rollback.maximum_cache_hit_rate_drop,
+    "auto_rollback.maximum_cache_hit_rate_drop",
+    0,
+    1,
+  );
+  if (issue) return issue;
+  issue = openAIAdmissionNumberRangeIssue(
+    rollback.maximum_upstream_cost_rate_increase,
+    "auto_rollback.maximum_upstream_cost_rate_increase",
+    0,
+    10,
+  );
+  if (issue) return issue;
+  return openAIAdmissionNumberRangeIssue(
+    rollback.maximum_ttft_p95_multiplier,
+    "auto_rollback.maximum_ttft_p95_multiplier",
+    1,
+    10,
+  );
+}
+
+export function equalOpenAIAdmissionPolicySettings(
+  left: OpenAIAdmissionPolicySettingsInput | null | undefined,
+  right: OpenAIAdmissionPolicySettingsInput | null | undefined,
+): boolean {
+  if (!left || !right) return false;
+  return JSON.stringify(normalizeOpenAIAdmissionPolicySettings(left)) ===
+    JSON.stringify(normalizeOpenAIAdmissionPolicySettings(right));
+}
+
 // ── 平台限额类型 ──────────────────────────────────────────────────
 export type PlatformType = "anthropic" | "openai" | "gemini" | "antigravity" | "grok" | "novelai"
 export type QuotaWindowType = "daily" | "weekly" | "monthly"
@@ -654,6 +1301,7 @@ export interface SystemSettings {
   openai_advanced_scheduler_effective_weight_upstream_cost?: string;
   openai_advanced_scheduler_effective_weight_previous_response?: string;
   openai_advanced_scheduler_effective_weight_session_sticky?: string;
+  openai_admission_policy_settings?: OpenAIAdmissionPolicySettings;
 
   // 余额、订阅到期与账号限额通知
   balance_low_notify_enabled: boolean;
@@ -947,6 +1595,7 @@ export interface UpdateSettingsRequest {
   openai_advanced_scheduler_weight_upstream_cost?: string;
   openai_advanced_scheduler_weight_previous_response?: string;
   openai_advanced_scheduler_weight_session_sticky?: string;
+  openai_admission_policy_settings?: OpenAIAdmissionPolicySettings;
   // 余额、订阅到期与账号限额通知
   balance_low_notify_enabled?: boolean;
   balance_low_notify_threshold?: number;
@@ -1280,6 +1929,31 @@ export async function updatePanelRateLimitSettings(
   return data;
 }
 
+// ==================== Account Quota Estimate Settings ====================
+
+/** Quality-label thresholds for the estimated OpenAI OAuth weekly quota. */
+export interface AccountQuotaEstimateSettings {
+  low_quality_threshold_usd: number;
+  high_quality_threshold_usd: number;
+}
+
+export async function getAccountQuotaEstimateSettings(): Promise<AccountQuotaEstimateSettings> {
+  const { data } = await apiClient.get<AccountQuotaEstimateSettings>(
+    "/admin/settings/account-quota-estimate",
+  );
+  return data;
+}
+
+export async function updateAccountQuotaEstimateSettings(
+  settings: AccountQuotaEstimateSettings,
+): Promise<AccountQuotaEstimateSettings> {
+  const { data } = await apiClient.put<AccountQuotaEstimateSettings>(
+    "/admin/settings/account-quota-estimate",
+    settings,
+  );
+  return data;
+}
+
 // ==================== Stream Timeout Settings ====================
 
 /**
@@ -1509,6 +2183,8 @@ export const settingsAPI = {
   updateRateLimit429CooldownSettings,
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
+  getAccountQuotaEstimateSettings,
+  updateAccountQuotaEstimateSettings,
   getStreamTimeoutSettings,
   updateStreamTimeoutSettings,
   getRectifierSettings,

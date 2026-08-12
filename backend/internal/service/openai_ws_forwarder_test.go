@@ -59,6 +59,48 @@ func TestIsOpenAIWSTokenEvent_TerminalEventsExcluded(t *testing.T) {
 	}
 }
 
+func TestOpenAIWSPayloadStartsSemanticOutput(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+		want    bool
+	}{
+		{name: "text delta", payload: `{"type":"response.output_text.delta","delta":"hello"}`, want: true},
+		{name: "empty delta", payload: `{"type":"response.output_text.delta","delta":""}`, want: false},
+		{name: "failed terminal", payload: `{"type":"response.failed","response":{"output":[{"type":"message","content":[{"text":"partial"}]}]}}`, want: false},
+		{name: "empty completed", payload: `{"type":"response.completed","response":{"output":[]}}`, want: false},
+		{name: "completed text", payload: `{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}`, want: true},
+		{name: "image item", payload: `{"type":"response.output_item.done","item":{"type":"image_generation_call","result":"aGVsbG8="}}`, want: true},
+		{name: "lifecycle item", payload: `{"type":"response.output_item.added","item":{"id":"msg_1","status":"in_progress"}}`, want: false},
+		{name: "function call", payload: `{"type":"response.output_item.done","item":{"type":"function_call","name":"lookup","arguments":"{}"}}`, want: true},
+		{name: "error frame", payload: `{"type":"error","error":{"message":"boom"}}`, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, OpenAIWSPayloadStartsSemanticOutput([]byte(test.payload)))
+		})
+	}
+}
+
+func TestOpenAIWSUpstreamDrainTimeoutIsActiveOnly(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+
+	require.Zero(t, svc.openAIWSUpstreamDrainTimeout(context.Background()), "unpinned callers retain legacy transport behavior")
+	for _, mode := range []string{OpenAIAdmissionPolicyModeOff, OpenAIAdmissionPolicyModeShadow} {
+		policy := DefaultOpenAIAdmissionPolicySettings()
+		policy.Mode = mode
+		policy.Lease.UpstreamDrainTimeoutSeconds = 77
+		ctx := WithOpenAIAdmissionPolicySnapshot(context.Background(), *policy)
+		require.Zero(t, svc.openAIWSUpstreamDrainTimeout(ctx), "mode=%s must ignore admission drain settings", mode)
+	}
+
+	policy := DefaultOpenAIAdmissionPolicySettings()
+	policy.Mode = OpenAIAdmissionPolicyModeActive
+	policy.Lease.UpstreamDrainTimeoutSeconds = 77
+	ctx := WithOpenAIAdmissionPolicySnapshot(context.Background(), *policy)
+	require.Equal(t, 77*time.Second, svc.openAIWSUpstreamDrainTimeout(ctx))
+}
+
 // TestOpenAIWSCyberPolicyMark_ResponseFailed 验证 WS 路径 response.failed cyber_policy 标记逻辑。
 //
 // 全量转发循环（forwardOpenAIWSV2 / sendAndRelay）依赖真实 WebSocket 连接，

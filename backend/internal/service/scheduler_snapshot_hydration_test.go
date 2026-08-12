@@ -146,8 +146,11 @@ func TestOpenAINewAcquiredSelectionResult_ReleasesSlotWhenHydrationFails(t *test
 	}
 	releaseCalls := 0
 
-	selection, err := svc.newAcquiredSelectionResult(context.Background(), &Account{ID: 1001}, func() {
-		releaseCalls++
+	selection, err := svc.newAcquiredSelectionResult(context.Background(), &Account{ID: 1001}, &AcquireResult{
+		Acquired: true,
+		ReleaseFunc: func() {
+			releaseCalls++
+		},
 	})
 
 	if err == nil {

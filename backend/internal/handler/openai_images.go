@@ -134,8 +134,9 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
+	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 
-	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, parsed.Stream, &streamStarted, reqLog)
+	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, apiKey.GroupID, sessionHash, subject.UserID, subject.Concurrency, parsed.Stream, &streamStarted, reqLog)
 	if !acquired {
 		return
 	}
@@ -153,7 +154,6 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 		return
 	}
 
-	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	if sessionHash != "" {
 		if err := h.ensureOpenAISessionIsolation(c.Request.Context(), apiKey, subject.UserID, service.SessionIsolationSourceOpenAI, sessionHash); h.handleOpenAISessionIsolationError(c, err, streamStarted) {
 			return
@@ -241,15 +241,24 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, parsed.Stream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// Images 调度不装利润门，此分支实际不可达；防御性排除重选并受同一否决上限约束。
-			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
+			if !recordOpenAIProfitVeto(failedAccountIDs, selection.Account.ID, &profitVetoCount) {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
 				return
 			}
 			continue
 		}
+		if slotResult == openAISlotAcquireRetrySelection {
+			failedAccountIDs[selection.Account.ID] = struct{}{}
+			continue
+		}
+		if slotResult == openAISlotAcquireRetrySameAccount {
+			continue
+		}
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		account = selection.Account
+		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		if !parsed.Stream && !jsonKeepaliveStarted {
@@ -258,13 +267,17 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 		}
 		forwardStart := time.Now()
 		writerSizeBeforeForward := service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
+		attemptLifecycle := h.prepareOpenAIAdmissionAttempt(requestCtx, selection, account, reqLog)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardImages(requestCtx, c, account, body, parsed, channelMapping.MappedModel)
+			result, forwardErr := h.gatewayService.ForwardImages(attemptLifecycle.Context(), c, account, body, parsed, channelMapping.MappedModel)
+			service.ResolveOpenAIForwardAttemptOutcome(attemptLifecycle.Context(), result, forwardErr)
+			forwardErr = attemptLifecycle.FinishHTTPWithDeliveryEvidence(result, forwardErr, service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) > writerSizeBeforeForward)
+			return result, forwardErr
 		}()
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -303,8 +316,10 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 				}
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel(requestModel), false, nil)
-					if service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
+					if failoverErr.ShouldReportAccountScheduleFailure() {
+						h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel(requestModel), false, nil)
+					}
+					if !openAIForwardMayFailoverAtSize(service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c), writerSizeBeforeForward, failoverErr) {
 						reqLog.Warn("openai.images.upstream_failover_skipped_after_flush",
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
@@ -312,11 +327,18 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
 					}
+					if failoverErr.SafeToFailoverAfterWrite && c.Writer.Written() {
+						streamStarted = true
+					}
 					if failoverClientGone(c) {
 						reqLog.Info("openai.images.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
 						)
+						return
+					}
+					if !failoverErr.ShouldRetryNextAccount() {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					if failoverErr.RetryableOnSameAccount {
@@ -357,7 +379,7 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, requestPlatform string) {
 					)
 					continue
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel(requestModel), false, nil)
+				h.reportOpenAIAccountScheduleOutcome(attemptLifecycle.Context(), account.ID, account.GetMappedModel(requestModel), result, err)
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {

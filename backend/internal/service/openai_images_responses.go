@@ -868,7 +868,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 			Message:           errMsg,
 			UpstreamRequestID: strings.TrimSpace(resp.Header.Get("x-request-id")),
 		}
-		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+		if _, writeErr := writeOpenAIImagesUpstreamErrorResponseWithContext(ctx, c, upErr); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, upErr
 	}
 
@@ -892,7 +894,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 			Message:           "Upstream gateway error",
 			UpstreamRequestID: strings.TrimSpace(resp.Header.Get("x-request-id")),
 		}
-		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+		if _, writeErr := writeOpenAIImagesUpstreamErrorResponseWithContext(ctx, c, upErr); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, upErr
 	}
 
@@ -926,7 +930,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 
 	// Surface the real upstream error to the client.
 	upErr := openAIImagesUpstreamErrorFromHTTP(resp.StatusCode, resp.Header, body)
-	writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+	if _, writeErr := writeOpenAIImagesUpstreamErrorResponseWithContext(ctx, c, upErr); writeErr != nil {
+		return nil, writeErr
+	}
 	return nil, upErr
 }
 
@@ -1012,13 +1018,17 @@ func buildOpenAIImagesStreamErrorBodyFromUpstream(err *OpenAIImagesUpstreamError
 }
 
 func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUpstreamError) bool {
+	wrote, _ := writeOpenAIImagesUpstreamErrorResponseWithContext(context.Background(), c, err)
+	return wrote
+}
+
+func writeOpenAIImagesUpstreamErrorResponseWithContext(ctx context.Context, c *gin.Context, err *OpenAIImagesUpstreamError) (bool, error) {
 	if c == nil || c.Writer == nil || err == nil {
-		return false
+		return false, nil
 	}
 	if c.Writer.Written() && OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) >= 0 {
-		return false
+		return false, nil
 	}
-	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	errorObj := gin.H{
 		"type":    err.clientErrorType(),
 		"message": err.clientMessage(),
@@ -1029,10 +1039,15 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 	if param := strings.TrimSpace(err.Param); param != "" {
 		errorObj["param"] = param
 	}
-	c.JSON(err.clientStatusCode(), gin.H{
-		"error": errorObj,
-	})
-	return true
+	if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+		StopOpenAIImagesJSONKeepaliveCommitted(c)
+		return renderOpenAIFinalJSON(c, err.clientStatusCode(), gin.H{
+			"error": errorObj,
+		})
+	}); writeErr != nil {
+		return false, writeErr
+	}
+	return true, nil
 }
 
 func (s *OpenAIGatewayService) writeOpenAIImagesStreamEvent(c *gin.Context, flusher http.Flusher, eventName string, payload []byte) error {
@@ -1237,8 +1252,17 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 	responseFormat string,
 	fallbackModel string,
 ) (OpenAIUsage, int, []string, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	attemptCtx := openAIUpstreamResponseContext(resp)
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return OpenAIUsage{}, 0, nil, writeErr
+			}
+		}
 		return OpenAIUsage{}, 0, nil, err
 	}
 
@@ -1254,7 +1278,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 		if upstreamErr := extractOpenAIImagesUpstreamError(body); upstreamErr != nil {
 			setOpsUpstreamError(c, upstreamErr.clientStatusCode(), upstreamErr.clientMessage(), "")
 			if !IsOpenAIImagesRetryableUpstreamError(upstreamErr) {
-				writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
+				if _, writeErr := writeOpenAIImagesUpstreamErrorResponseWithContext(attemptCtx, c, upstreamErr); writeErr != nil {
+					return OpenAIUsage{}, 0, nil, writeErr
+				}
 			}
 			return OpenAIUsage{}, 0, nil, upstreamErr
 		}
@@ -1275,7 +1301,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 				Message:    sanitizeUpstreamErrorMessage(refusal),
 			}
 			setOpsUpstreamError(c, http.StatusBadRequest, refusalErr.clientMessage(), summarizeOpenAIImagesNoOutputBody(body))
-			writeOpenAIImagesUpstreamErrorResponse(c, refusalErr)
+			if _, writeErr := writeOpenAIImagesUpstreamErrorResponseWithContext(attemptCtx, c, refusalErr); writeErr != nil {
+				return OpenAIUsage{}, 0, nil, writeErr
+			}
 			return OpenAIUsage{}, 0, nil, refusalErr
 		}
 		// (B) 真空响应：记录上游诊断摘要到 ops（last_event/status/model/body 片段）便于
@@ -1298,8 +1326,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	c.Data(resp.StatusCode, "application/json; charset=utf-8", responseBody)
+	if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		return renderOpenAIFinalData(c, resp.StatusCode, "application/json; charset=utf-8", responseBody)
+	}); writeErr != nil {
+		return OpenAIUsage{}, 0, nil, writeErr
+	}
 	return usage, len(results), openAIResponsesImageResultSizes(results), nil
 }
 
@@ -1338,9 +1370,42 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	var createdAt int64
 	clientDisconnected := false
 	lastDownstreamWriteAt := time.Now()
-	var sseData openAISSEDataAccumulator
+	semanticNotifyCtx := openAIUpstreamResponseContext(resp)
 	var processDataErr error
 	processDataDone := false
+	writeGatedEvent := func(eventName string, payload []byte, semantic bool) error {
+		if clientDisconnected {
+			return nil
+		}
+		write := func() error {
+			return s.writeOpenAIImagesStreamEvent(c, flusher, eventName, payload)
+		}
+		var writeErr error
+		if semantic {
+			writeErr = writeOpenAISemanticObservedGinOutput(semanticNotifyCtx, c, time.Since(startTime), write)
+		} else {
+			writeErr = writeOpenAIFinalObservedGinOutput(semanticNotifyCtx, c, write)
+		}
+		if writeErr != nil {
+			if isOpenAIOutputDeliveryGateRejection(writeErr) {
+				return writeErr
+			}
+			clientDisconnected = true
+			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream client disconnected, continue draining upstream for billing")
+			return nil
+		}
+		lastDownstreamWriteAt = time.Now()
+		return nil
+	}
+	tryWriteSemanticEvent := func(eventName string, payload []byte) bool {
+		if writeErr := writeGatedEvent(eventName, payload, true); writeErr != nil {
+			processDataErr = writeErr
+			processDataDone = true
+			return false
+		}
+		return !clientDisconnected
+	}
+	var sseData openAISSEDataAccumulator
 	writerSizeBeforeResponse := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
 
 	processData := func(dataBytes []byte) {
@@ -1381,12 +1446,14 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				createdAt,
 				partialMeta,
 			)
-			s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+			tryWriteSemanticEvent(eventName, payload)
 		case "response.output_item.done":
 			img, itemID, ok, extractErr := extractOpenAIImageFromResponsesOutputItemDone(dataBytes)
 			if extractErr != nil {
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(extractErr.Error()))
-				processDataErr = extractErr
+				processDataErr = writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(extractErr.Error()), false)
+				if processDataErr == nil {
+					processDataErr = extractErr
+				}
 				processDataDone = true
 				return
 			}
@@ -1407,8 +1474,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		case "response.completed":
 			results, _, usageRaw, firstMeta, extractErr := extractOpenAIImagesFromResponsesCompleted(dataBytes)
 			if extractErr != nil {
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(extractErr.Error()))
-				processDataErr = extractErr
+				processDataErr = writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(extractErr.Error()), false)
+				if processDataErr == nil {
+					processDataErr = extractErr
+				}
 				processDataDone = true
 				return
 			}
@@ -1429,8 +1498,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				// 软失败：response.completed 事件里没有图片。记录上游诊断摘要到 ops，
 				// 与非流式路径保持一致，避免上游响应信息丢失。
 				setOpsUpstreamError(c, http.StatusBadGateway, "upstream did not return image output", summarizeOpenAIImagesNoOutputBody(dataBytes))
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(outputErr.Error()))
-				processDataErr = outputErr
+				processDataErr = writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(outputErr.Error()), false)
+				if processDataErr == nil {
+					processDataErr = outputErr
+				}
 				processDataDone = true
 				return
 			}
@@ -1441,20 +1512,26 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 					continue
 				}
 				payload := buildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, usageRaw)
-				emitted[key] = struct{}{}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+				written := tryWriteSemanticEvent(eventName, payload)
+				if written || !IsOpenAIAdmissionCapacityLoss(processDataErr) {
+					emitted[key] = struct{}{}
+				}
 			}
 			imageCount = len(emitted)
 			imageOutputSizes = openAIResponsesImageResultSizes(finalResults)
+			MarkOpenAIUpstreamAttemptSucceeded(semanticNotifyCtx)
 			processDataDone = true
 		case "error", "response.failed":
+			MarkOpenAIUpstreamAttemptFailed(semanticNotifyCtx)
 			if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 				retryable := IsOpenAIImagesRetryableUpstreamError(upstreamErr)
 				if !clientDisconnected && (!retryable || c.Writer.Size() != writerSizeBeforeResponse) {
-					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr))
+					processDataErr = writeGatedEvent("error", buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr), false)
 				}
 				setOpsUpstreamError(c, upstreamErr.clientStatusCode(), upstreamErr.clientMessage(), "")
-				processDataErr = upstreamErr
+				if processDataErr == nil {
+					processDataErr = upstreamErr
+				}
 				processDataDone = true
 				return
 			}
@@ -1497,8 +1574,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 					continue
 				}
 				payload := buildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, nil)
-				emitted[key] = struct{}{}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+				written := tryWriteSemanticEvent(eventName, payload)
+				if written || !IsOpenAIAdmissionCapacityLoss(processDataErr) {
+					emitted[key] = struct{}{}
+				}
 			}
 			imageCount = len(emitted)
 			imageOutputSizes = openAIResponsesImageResultSizes(finalResults)
@@ -1506,7 +1585,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		}
 
 		streamErr := fmt.Errorf("stream disconnected before image generation completed")
-		s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(streamErr.Error()))
+		if writeErr := writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(streamErr.Error()), false); writeErr != nil {
+			return writeErr
+		}
 		return streamErr
 	}
 
@@ -1532,7 +1613,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				} else if done {
 					return usage, imageCount, imageOutputSizes, firstTokenMs, nil
 				}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(err.Error()))
+				if writeErr := writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(err.Error()), false); writeErr != nil {
+					return usage, imageCount, imageOutputSizes, firstTokenMs, writeErr
+				}
 				return usage, imageCount, imageOutputSizes, firstTokenMs, err
 			}
 		}
@@ -1625,7 +1708,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				} else if done {
 					return usage, imageCount, imageOutputSizes, firstTokenMs, nil
 				}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(ev.err.Error()))
+				if writeErr := writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(ev.err.Error()), false); writeErr != nil {
+					return usage, imageCount, imageOutputSizes, firstTokenMs, writeErr
+				}
 				return usage, imageCount, imageOutputSizes, firstTokenMs, ev.err
 			}
 			done, processErr := processLine(ev.line)
@@ -1644,7 +1729,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				return usage, imageCount, imageOutputSizes, firstTokenMs, fmt.Errorf("image stream incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images responses stream data interval timeout: interval=%s", streamInterval)
-			s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(fmt.Sprintf("upstream image stream idle for %s", streamInterval)))
+			if writeErr := writeGatedEvent("error", buildOpenAIImagesStreamErrorBody(fmt.Sprintf("upstream image stream idle for %s", streamInterval)), false); writeErr != nil {
+				return usage, imageCount, imageOutputSizes, firstTokenMs, writeErr
+			}
 			return usage, imageCount, imageOutputSizes, firstTokenMs, fmt.Errorf("image stream data interval timeout")
 		case <-keepaliveCh:
 			if clientDisconnected || time.Since(lastDownstreamWriteAt) < keepaliveInterval {

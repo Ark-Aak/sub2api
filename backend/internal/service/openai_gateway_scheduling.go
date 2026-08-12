@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -883,7 +884,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 		result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if err == nil && result != nil && result.Acquired {
-			return s.newAcquiredSelectionResult(ctx, account, result.ReleaseFunc)
+			return s.newAcquiredSelectionResult(ctx, account, result)
 		}
 		if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
 			waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
@@ -945,7 +946,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					} else {
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 						if err == nil && result != nil && result.Acquired {
-							selection, selectErr := s.newAcquiredSelectionResult(ctx, account, result.ReleaseFunc)
+							selection, selectErr := s.newAcquiredSelectionResult(ctx, account, result)
 							if selectErr != nil {
 								return nil, selectErr
 							}
@@ -1103,7 +1104,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
-				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc)
+				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result)
 				if selectErr != nil {
 					return nil, true, selectErr
 				}
@@ -1142,7 +1143,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
-				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc)
+				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result)
 				if selectErr != nil {
 					return nil, selectErr
 				}
@@ -1228,6 +1229,10 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
 	if s.concurrencyService == nil {
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
+	}
+	policy := s.OpenAIAdmissionPolicySnapshot(ctx)
+	if policy.Mode == OpenAIAdmissionPolicyModeEnforce {
+		return s.concurrencyService.AcquireUpstreamAccountSlotLease(ctx, accountID, maxConcurrency, policy.Lease)
 	}
 	return s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
 }
@@ -1316,6 +1321,108 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDB(ctx context.Co
 	return latest
 }
 
+// OpenAIAdmissionRecheck is the post-slot verdict for a selected account.
+// Eligible=false is fail-closed: the caller must release the acquired slot and
+// replan (or terminate when the request-wide admission budget is exhausted).
+type OpenAIAdmissionRecheck struct {
+	Account       *Account
+	Eligible      bool
+	MustReacquire bool
+	Reason        string
+}
+
+// RevalidateOpenAIAccountSelection performs the complete routing eligibility
+// check after a Redis slot has been acquired. A waiter may have spent seconds
+// queued while a different request marked the account rate-limited, exhausted
+// its quota, changed its group/capabilities, or reduced its concurrency limit.
+func (s *OpenAIGatewayService) RevalidateOpenAIAccountSelection(ctx context.Context, selection *AccountSelectionResult) OpenAIAdmissionRecheck {
+	if s == nil || selection == nil || selection.Account == nil {
+		return OpenAIAdmissionRecheck{Reason: "missing_selection"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	selected := selection.Account
+	requirements := selection.Admission
+	if requirements == nil {
+		// Hand-built selections are used by a few internal tests and legacy
+		// callers. They still receive a current account-level schedulability
+		// check, but only scheduler-produced selections can replay the complete
+		// endpoint contract.
+		if !selected.IsSchedulable() {
+			return OpenAIAdmissionRecheck{Reason: "account_unschedulable"}
+		}
+		return OpenAIAdmissionRecheck{Account: selected, Eligible: true}
+	}
+
+	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
+	latest := selected
+	if s.accountRepo != nil {
+		current, err := s.accountRepo.GetByID(ctx, selected.ID)
+		if err != nil || current == nil {
+			return OpenAIAdmissionRecheck{Reason: "account_lookup_failed"}
+		}
+		latest = current
+	}
+
+	groupID := requirements.groupIDPtr()
+	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "group_mismatch"}
+	}
+	if s.checkChannelPricingRestriction(ctx, groupID, requirements.RequestedModel) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "channel_pricing_restricted"}
+	}
+	if !isOpenAICompatibleAccountEligibleForRequest(
+		ctx,
+		latest,
+		requirements.Platform,
+		requirements.RequestedModel,
+		requirements.RequireCompact,
+		requirements.RequiredCapability,
+	) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "request_ineligible"}
+	}
+	if !accountSupportsOpenAICapabilities(latest, requirements.RequiredCapability, requirements.RequiredImageCapability) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "capability_mismatch"}
+	}
+	if !s.isOpenAIAccountTransportCompatible(latest, requirements.RequiredTransport) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "transport_mismatch"}
+	}
+	if !parentHealthyForShadow(latest, s.parentAccountLookup(ctx)) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "parent_unhealthy"}
+	}
+	if s.isOpenAIAccountRequestRuntimeBlocked(latest, requirements.RequestedModel) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "runtime_blocked"}
+	}
+	if !selection.ProxyQuarantineBypass && s.isOpenAIProxyStreamQuarantined(ctx, latest) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "proxy_quarantined"}
+	}
+
+	// Acquiring under an unlimited or larger old limit is unsafe after an
+	// administrator lowers concurrency. Release and reacquire using the new
+	// value so Redis applies the latest cap atomically.
+	mustReacquire := latest.Concurrency > 0 && (selected.Concurrency <= 0 || selected.Concurrency > latest.Concurrency)
+	if mustReacquire {
+		return OpenAIAdmissionRecheck{
+			Account:       latest,
+			Eligible:      true,
+			MustReacquire: true,
+			Reason:        "concurrency_reduced",
+		}
+	}
+	policy := s.OpenAIAdmissionPolicySnapshot(ctx)
+	if !s.ConfirmOpenAIAccountHealthAfterAcquire(ctx, selection, latest, policy) {
+		return OpenAIAdmissionRecheck{Account: latest, Reason: "health_circuit_blocked"}
+	}
+	return OpenAIAdmissionRecheck{
+		Account:       latest,
+		Eligible:      true,
+		MustReacquire: false,
+		Reason:        "eligible",
+	}
+}
+
 func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Account, groupID *int64) bool {
 	if s != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		return account != nil
@@ -1366,10 +1473,16 @@ func (s *OpenAIGatewayService) newSelectionResult(ctx context.Context, account *
 	}), nil
 }
 
-func (s *OpenAIGatewayService) newAcquiredSelectionResult(ctx context.Context, account *Account, release func()) (*AccountSelectionResult, error) {
-	selection, err := s.newSelectionResult(ctx, account, true, release, nil)
-	if err != nil && release != nil {
-		release()
+func (s *OpenAIGatewayService) newAcquiredSelectionResult(ctx context.Context, account *Account, result *AcquireResult) (*AccountSelectionResult, error) {
+	if result == nil {
+		return nil, errors.New("missing account slot acquisition result")
+	}
+	selection, err := s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
+	if selection != nil {
+		selection.UpstreamLease = result.UpstreamLease
+	}
+	if err != nil && result.ReleaseFunc != nil {
+		result.ReleaseFunc()
 	}
 	return selection, err
 }
@@ -1386,4 +1499,23 @@ func (s *OpenAIGatewayService) schedulingConfig() config.GatewaySchedulingConfig
 		LoadBatchEnabled:         true,
 		SlotCleanupInterval:      30 * time.Second,
 	}
+}
+
+// BuildOpenAIAccountWaitPlan returns the configured queue budget used when an
+// already-acquired legacy slot must be released and reacquired as an
+// owner-checked lease. Keeping this in the service prevents handler fallback
+// paths from silently replacing configured wait limits with zero values.
+func (s *OpenAIGatewayService) BuildOpenAIAccountWaitPlan(accountID int64, maxConcurrency int, sticky bool) *AccountWaitPlan {
+	cfg := s.schedulingConfig()
+	plan := &AccountWaitPlan{
+		AccountID:      accountID,
+		MaxConcurrency: maxConcurrency,
+		Timeout:        cfg.FallbackWaitTimeout,
+		MaxWaiting:     cfg.FallbackMaxWaiting,
+	}
+	if sticky {
+		plan.Timeout = cfg.StickySessionWaitTimeout
+		plan.MaxWaiting = cfg.StickySessionMaxWaiting
+	}
+	return plan
 }

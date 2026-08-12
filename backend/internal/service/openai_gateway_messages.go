@@ -266,7 +266,12 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		var blocked *OpenAIFastBlockedError
 		if errors.As(policyErr, &blocked) {
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-			writeAnthropicError(c, http.StatusForbidden, "forbidden_error", blocked.Message)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeAnthropicError(c, http.StatusForbidden, "forbidden_error", blocked.Message)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, policyErr
 	}
@@ -541,6 +546,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
+	attemptCtx := openAIUpstreamResponseContext(resp)
 
 	finalResponse, usage, acc, err := s.readOpenAICompatBufferedTerminal(resp, "openai messages buffered", requestID)
 	if err != nil {
@@ -548,7 +554,12 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	}
 
 	if finalResponse == nil {
-		writeAnthropicError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			writeAnthropicError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
+			return nil
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream stream ended without terminal event")
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -572,7 +583,12 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			if clientMsg == "" {
 				clientMsg = "Request blocked by upstream cyber-security policy"
 			}
-			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)
@@ -588,11 +604,21 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			if errMsg == "" {
 				errMsg = message
 			}
-			MarkResponseCommitted(c)
-			writeAnthropicError(c, status, errType, errMsg)
+			if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+				MarkResponseCommitted(c)
+				writeAnthropicError(c, status, errType, errMsg)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
-		writeAnthropicError(c, http.StatusBadGateway, "api_error", message)
+		if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			writeAnthropicError(c, http.StatusBadGateway, "api_error", message)
+			return nil
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("upstream response failed: %s", message)
 	}
 
@@ -602,11 +628,15 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 
 	anthropicResp := apicompat.ResponsesToAnthropic(finalResponse, originalModel)
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if writeErr := writeOpenAIFinalResponse(attemptCtx, c, func() error {
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		return renderOpenAIFinalJSON(c, http.StatusOK, anthropicResp)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
-	c.Header("Content-Type", "application/json; charset=utf-8")
-	c.JSON(http.StatusOK, anthropicResp)
 
 	return &OpenAIForwardResult{
 		RequestID:                     requestID,
@@ -828,13 +858,16 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
+	attemptCtx := context.Background()
+	if resp.Request != nil {
+		attemptCtx = resp.Request.Context()
+	}
 
 	state := apicompat.NewResponsesEventToAnthropicState()
 	state.Model = originalModel
 	var usage OpenAIUsage
 	responseID := ""
 	var firstTokenMs *int
-	firstChunk := true
 	clientDisconnected := false
 	clientOutputStarted := false
 	var streamFailoverErr error
@@ -880,12 +913,6 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 
 	// processDataLine handles a single "data: ..." SSE line from upstream.
 	processDataLine := func(payload string) bool {
-		if firstChunk {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
-
 		var event apicompat.ResponsesStreamEvent
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
 			logger.L().Warn("openai messages stream: failed to parse event",
@@ -911,6 +938,12 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			if event.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
 			}
+			switch eventType {
+			case "response.completed", "response.done":
+				MarkOpenAIUpstreamAttemptSucceeded(attemptCtx)
+			default:
+				MarkOpenAIUpstreamAttemptFailed(attemptCtx)
+			}
 			// cyber_policy 致命不可重试：标记供 handler 事后记录；以 Anthropic SSE error 事件
 			// 回写让客户端感知并停止重试（F4），丢弃后续转换输出。
 			if eventType == "response.failed" || isBareErrorEvent {
@@ -925,13 +958,19 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						UpstreamOutTok: usage.OutputTokens,
 					})
 					if !clientDisconnected {
-						writeStreamHeaders()
 						clientMsg := msg
 						if clientMsg == "" {
 							clientMsg = "Request blocked by upstream cyber-security policy"
 						}
-						if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE("invalid_request_error", clientMsg)); err == nil {
+						if writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+							writeStreamHeaders()
+							if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE("invalid_request_error", clientMsg)); err != nil {
+								return err
+							}
 							c.Writer.Flush()
+							return nil
+						}); writeErr != nil {
+							streamNonFailoverErr = writeErr
 						}
 						clientDisconnected = true
 					}
@@ -956,49 +995,80 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						em = errMsg
 					}
 					errStatus, errType, errMsg = status, et, em
-					MarkResponseCommitted(c)
 				}
 				if !clientDisconnected {
-					if !clientOutputStarted {
-						writeAnthropicError(c, errStatus, errType, errMsg)
-						clientOutputStarted = true
-					} else {
-						writeStreamHeaders()
-						if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, errMsg)); err == nil {
-							c.Writer.Flush()
+					writeErr := writeOpenAIFinalGinOutput(attemptCtx, c, func() error {
+						MarkResponseCommitted(c)
+						if !clientOutputStarted {
+							writeAnthropicError(c, errStatus, errType, errMsg)
+							clientOutputStarted = true
+							return nil
 						}
+						writeStreamHeaders()
+						if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, errMsg)); err != nil {
+							return err
+						}
+						c.Writer.Flush()
+						return nil
+					})
+					if writeErr != nil {
+						clientDisconnected = true
+						streamNonFailoverErr = writeErr
 					}
 				}
-				streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", errMsg)
+				if streamNonFailoverErr == nil {
+					streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", errMsg)
+				}
 				return true
 			}
 		}
 
 		// Convert to Anthropic events
 		events := apicompat.ResponsesEventToAnthropicEvents(&event, state)
-		if !clientDisconnected {
-			for _, evt := range events {
-				sse, err := apicompat.ResponsesAnthropicEventToSSE(evt)
-				if err != nil {
-					logger.L().Warn("openai messages stream: failed to marshal event",
-						zap.Error(err),
-						zap.String("request_id", requestID),
-					)
-					continue
-				}
-				writeStreamHeaders()
-				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-					clientDisconnected = true
-					logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
-						zap.String("request_id", requestID),
-					)
-					break
-				}
-				clientOutputStarted = true
+		encodedEvents := make([]string, 0, len(events))
+		startsSemanticOutput := false
+		for _, evt := range events {
+			sse, err := apicompat.ResponsesAnthropicEventToSSE(evt)
+			if err != nil {
+				logger.L().Warn("openai messages stream: failed to marshal event",
+					zap.Error(err),
+					zap.String("request_id", requestID),
+				)
+				continue
 			}
+			encodedEvents = append(encodedEvents, sse)
+			startsSemanticOutput = startsSemanticOutput || openAIAnthropicEventStartsSemanticOutput(evt)
 		}
-		if len(events) > 0 && !clientDisconnected {
-			c.Writer.Flush()
+		if firstTokenMs == nil && startsSemanticOutput {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		if len(encodedEvents) > 0 && !clientDisconnected {
+			writeEvents := func() error {
+				for _, sse := range encodedEvents {
+					writeStreamHeaders()
+					if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+						return err
+					}
+					clientOutputStarted = true
+				}
+				c.Writer.Flush()
+				return nil
+			}
+			var writeErr error
+			if startsSemanticOutput {
+				writeErr = writeOpenAISemantic(attemptCtx, time.Since(startTime), writeEvents)
+			} else if isTerminalEvent {
+				writeErr = writeOpenAIFinalGinOutput(attemptCtx, c, writeEvents)
+			} else {
+				writeErr = writeEvents()
+			}
+			if writeErr != nil {
+				clientDisconnected = true
+				logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
+					zap.String("request_id", requestID),
+				)
+			}
 		}
 		return isTerminalEvent
 	}
@@ -1012,23 +1082,44 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			return resultWithUsage(), streamNonFailoverErr
 		}
 		if finalEvents := apicompat.FinalizeResponsesAnthropicStream(state); len(finalEvents) > 0 && !clientDisconnected {
+			encodedEvents := make([]string, 0, len(finalEvents))
+			startsSemanticOutput := false
 			for _, evt := range finalEvents {
 				sse, err := apicompat.ResponsesAnthropicEventToSSE(evt)
 				if err != nil {
 					continue
 				}
-				writeStreamHeaders()
-				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+				encodedEvents = append(encodedEvents, sse)
+				startsSemanticOutput = startsSemanticOutput || openAIAnthropicEventStartsSemanticOutput(evt)
+			}
+			if firstTokenMs == nil && startsSemanticOutput {
+				ms := int(time.Since(startTime).Milliseconds())
+				firstTokenMs = &ms
+			}
+			if len(encodedEvents) > 0 {
+				writeEvents := func() error {
+					for _, sse := range encodedEvents {
+						writeStreamHeaders()
+						if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+							return err
+						}
+						clientOutputStarted = true
+					}
+					c.Writer.Flush()
+					return nil
+				}
+				var writeErr error
+				if startsSemanticOutput {
+					writeErr = writeOpenAISemantic(attemptCtx, time.Since(startTime), writeEvents)
+				} else {
+					writeErr = writeOpenAIFinalGinOutput(attemptCtx, c, writeEvents)
+				}
+				if writeErr != nil {
 					clientDisconnected = true
 					logger.L().Info("openai messages stream: client disconnected during final flush",
 						zap.String("request_id", requestID),
 					)
-					break
 				}
-				clientOutputStarted = true
-			}
-			if !clientDisconnected {
-				c.Writer.Flush()
 			}
 		}
 		return resultWithUsage(), nil
@@ -1207,6 +1298,24 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			clientOutputStarted = true
 			c.Writer.Flush()
 		}
+	}
+}
+
+func openAIAnthropicEventsStartSemanticOutput(events []apicompat.AnthropicStreamEvent) bool {
+	for _, event := range events {
+		if openAIAnthropicEventStartsSemanticOutput(event) {
+			return true
+		}
+	}
+	return false
+}
+
+func openAIAnthropicEventStartsSemanticOutput(event apicompat.AnthropicStreamEvent) bool {
+	switch strings.TrimSpace(event.Type) {
+	case "content_block_start", "content_block_delta":
+		return true
+	default:
+		return false
 	}
 }
 

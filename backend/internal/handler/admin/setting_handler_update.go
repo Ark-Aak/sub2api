@@ -351,6 +351,8 @@ type UpdateSettingsRequest struct {
 
 	// OpenAI fast/flex policy (optional, only updated when provided)
 	OpenAIFastPolicySettings *dto.OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
+	// OpenAI admission/lease/sticky policy (optional, only updated when provided)
+	OpenAIAdmissionPolicySettings *dto.OpenAIAdmissionPolicySettings `json:"openai_admission_policy_settings,omitempty"`
 
 	// 系统全局 platform quota 默认值（整体替换语义：nil = 不修改，non-nil = 整体覆盖）。
 	DefaultPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"default_platform_quotas"`
@@ -474,6 +476,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+	var parsedOpenAIAdmissionPolicy *service.OpenAIAdmissionPolicySettings
+	if rawPolicy, ok := sentFields["openai_admission_policy_settings"]; ok {
+		parsedPolicy, err := service.ParseOpenAIAdmissionPolicySettingsJSON(rawPolicy)
+		if err != nil {
+			response.BadRequest(c, "Invalid openai_admission_policy_settings: "+err.Error())
+			return
+		}
+		parsedOpenAIAdmissionPolicy = parsedPolicy
+		// Reuse the strict parser's defaulted result for audit and persistence.
+		// Gin's independent zero-value decode treats scalar null differently.
+		req.OpenAIAdmissionPolicySettings = openaiAdmissionPolicySettingsToDTO(parsedPolicy)
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
@@ -1987,6 +2001,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	if parsedOpenAIAdmissionPolicy != nil {
+		if err := h.settingService.SetOpenAIAdmissionPolicySettings(c.Request.Context(), parsedOpenAIAdmissionPolicy); err != nil {
+			// The strict body parser already rejected client validation errors before
+			// any writes. A failure here is persistence/infrastructure, not a 400.
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 
 	// Update payment configuration (integrated into system settings).
 	// Skip if no payment fields were provided (prevents accidental wipe).
@@ -2313,6 +2335,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)
 	} else if fastPolicy != nil {
 		payload.OpenAIFastPolicySettings = openaiFastPolicySettingsToDTO(fastPolicy)
+	}
+	if admissionPolicy, err := h.settingService.GetOpenAIAdmissionPolicySettings(c.Request.Context()); err != nil {
+		slog.Error("openai_admission_policy_settings_get_failed", "error", err)
+	} else {
+		payload.OpenAIAdmissionPolicySettings = openaiAdmissionPolicySettingsToDTO(admissionPolicy)
 	}
 
 	// Default platform quotas（JSON map）—— 与 GetSettings 一致，避免保存后响应缺失该字段

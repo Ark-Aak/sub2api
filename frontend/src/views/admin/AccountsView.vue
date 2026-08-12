@@ -133,6 +133,12 @@
                         </span>
                         <span class="flex-1 text-left">{{ t('admin.tlsFingerprintProfiles.title') }}</span>
                       </button>
+                      <button class="account-tools-menu-item" @click="openQuotaEstimateSettings">
+                        <span class="account-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300">
+                          <Icon name="chart" size="sm" />
+                        </span>
+                        <span class="flex-1 text-left">{{ t('admin.accounts.quotaEstimate.settingsEntry') }}</span>
+                      </button>
 
                       <div class="my-2 border-t border-gray-100 dark:border-dark-700"></div>
                       <div class="px-2 py-2">
@@ -318,6 +324,7 @@
               :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
               :manual-refresh-token="usageManualRefreshToken"
+              :quota-estimate-settings="quotaEstimateSettings"
               @account-updated="handleAccountUpdated"
             />
           </template>
@@ -476,6 +483,12 @@
     </ConfirmDialog>
     <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
     <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
+    <AccountQuotaEstimateSettingsDialog
+      :show="showQuotaEstimateSettings"
+      :settings="quotaEstimateSettings"
+      @close="showQuotaEstimateSettings = false"
+      @saved="handleQuotaEstimateSettingsSaved"
+    />
     <TotpStepUpDialog :controller="accountExportStepUp" />
   </AppLayout>
 </template>
@@ -511,6 +524,7 @@ import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.
 import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
+import AccountQuotaEstimateSettingsDialog from '@/components/account/AccountQuotaEstimateSettingsDialog.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
@@ -527,6 +541,11 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
+import {
+  DEFAULT_ACCOUNT_QUOTA_ESTIMATE_SETTINGS,
+  isAccountQuotaEstimateSettings
+} from '@/utils/accountQuotaEstimate'
+import type { AccountQuotaEstimateSettings } from '@/api/admin/settings'
 import type { Account, AccountPlatform, AccountSchedulerGroupScore, AccountType, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
 
 const { t } = useI18n()
@@ -592,6 +611,12 @@ const showTest = ref(false)
 const showStats = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
+const showQuotaEstimateSettings = ref(false)
+const quotaEstimateSettings = ref<AccountQuotaEstimateSettings>({
+  ...DEFAULT_ACCOUNT_QUOTA_ESTIMATE_SETTINGS
+})
+const quotaEstimateSettingsLoaded = ref(false)
+let quotaEstimateSettingsLoadPromise: Promise<boolean> | null = null
 const edAcc = ref<Account | null>(null)
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
@@ -1105,7 +1130,8 @@ const isAnyModalOpen = computed(() => {
     showStats.value ||
     showSchedulePanel.value ||
     showErrorPassthrough.value ||
-    showTLSFingerprintProfiles.value
+    showTLSFingerprintProfiles.value ||
+    showQuotaEstimateSettings.value
   )
 })
 
@@ -1274,6 +1300,52 @@ const openErrorPassthrough = () => {
 const openTLSFingerprintProfiles = () => {
   closeAccountToolsDropdown()
   showTLSFingerprintProfiles.value = true
+}
+
+const loadQuotaEstimateSettings = (): Promise<boolean> => {
+  if (quotaEstimateSettingsLoaded.value) return Promise.resolve(true)
+  if (quotaEstimateSettingsLoadPromise) return quotaEstimateSettingsLoadPromise
+
+  // During a rolling upgrade, keep the documented defaults until the new
+  // settings endpoint is available. The guard also supports minimal test mocks.
+  const getter = adminAPI.settings?.getAccountQuotaEstimateSettings
+  if (!getter) return Promise.resolve(false)
+
+  // Defer invoking the API until after the shared promise is assigned so even
+  // a synchronous mock failure cannot leave a stale failed load cached.
+  const request = Promise.resolve().then(async () => {
+    try {
+      const settings = await getter()
+      if (!isAccountQuotaEstimateSettings(settings)) {
+        throw new Error('Invalid account quota estimate settings response')
+      }
+      quotaEstimateSettings.value = { ...settings }
+      quotaEstimateSettingsLoaded.value = true
+      return true
+    } catch (error) {
+      console.error('Failed to load account quota estimate settings:', error)
+      quotaEstimateSettingsLoaded.value = false
+      return false
+    } finally {
+      quotaEstimateSettingsLoadPromise = null
+    }
+  })
+  quotaEstimateSettingsLoadPromise = request
+  return request
+}
+
+const openQuotaEstimateSettings = async () => {
+  closeAccountToolsDropdown()
+  if (!(await loadQuotaEstimateSettings())) {
+    appStore.showError(t('admin.accounts.quotaEstimate.loadFailed'))
+    return
+  }
+  showQuotaEstimateSettings.value = true
+}
+
+const handleQuotaEstimateSettingsSaved = (settings: AccountQuotaEstimateSettings) => {
+  quotaEstimateSettings.value = settings
+  quotaEstimateSettingsLoaded.value = true
 }
 
 const syncPendingListChanges = async () => {
@@ -2185,6 +2257,7 @@ const handleClickOutside = (event: MouseEvent) => {
 onMounted(async () => {
   load()
   loadUpstreamBillingProbeGlobalState()
+  void loadQuotaEstimateSettings()
   try {
     const [p, g] = await Promise.all([adminAPI.proxies.getAll(), adminAPI.groups.getAll()])
     proxies.value = p

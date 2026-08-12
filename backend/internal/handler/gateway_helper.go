@@ -189,6 +189,12 @@ func (h *ConcurrencyHelper) IncrementAccountWaitCount(ctx context.Context, accou
 	return h.concurrencyService.IncrementAccountWaitCount(ctx, accountID, maxWait)
 }
 
+// IncrementAccountWaitCountStrict fails closed when active admission cannot
+// account for another waiter.
+func (h *ConcurrencyHelper) IncrementAccountWaitCountStrict(ctx context.Context, accountID int64, maxWait int) (bool, error) {
+	return h.concurrencyService.IncrementAccountWaitCountStrict(ctx, accountID, maxWait)
+}
+
 // DecrementAccountWaitCount decrements the wait count for an account
 func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accountID int64) {
 	h.concurrencyService.DecrementAccountWaitCount(ctx, accountID)
@@ -197,22 +203,56 @@ func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accou
 // TryAcquireUserSlot 尝试立即获取用户并发槽位。
 // 返回值: (releaseFunc, acquired, error)
 func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int) (func(), bool, error) {
-	result, err := h.concurrencyService.AcquireUserSlot(ctx, userID, maxConcurrency)
+	release, _, acquired, err := h.TryAcquireManagedUserSlot(ctx, userID, maxConcurrency)
+	return release, acquired, err
+}
+
+func (h *ConcurrencyHelper) TryAcquireManagedUserSlot(ctx context.Context, userID int64, maxConcurrency int) (func(), *service.ManagedUserSlotLease, bool, error) {
+	return h.tryAcquireManagedUserSlot(ctx, userID, maxConcurrency, nil)
+}
+
+func (h *ConcurrencyHelper) tryAcquireManagedUserSlot(ctx context.Context, userID int64, maxConcurrency int, settings *service.OpenAIAdmissionLeaseSettings) (func(), *service.ManagedUserSlotLease, bool, error) {
+	var result *service.AcquireResult
+	var err error
+	if settings != nil {
+		result, err = h.concurrencyService.AcquireUserSlotWithLeaseSettings(ctx, userID, maxConcurrency, *settings)
+	} else {
+		result, err = h.concurrencyService.AcquireUserSlot(ctx, userID, maxConcurrency)
+	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if !result.Acquired {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
-	return result.ReleaseFunc, true, nil
+	return result.ReleaseFunc, result.UserLease, true, nil
 }
 
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), bool, error) {
-	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
+	releaseFunc, _, acquired, err := h.TryAcquireManagedUserSlotForAPIKey(ctx, userID, maxConcurrency, apiKeyID)
+	return releaseFunc, acquired, err
+}
+
+func (h *ConcurrencyHelper) TryAcquireManagedUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), *service.ManagedUserSlotLease, bool, error) {
+	releaseFunc, lease, acquired, err := h.TryAcquireManagedUserSlot(ctx, userID, maxConcurrency)
 	if err != nil || !acquired {
-		return releaseFunc, acquired, err
+		return releaseFunc, lease, acquired, err
 	}
-	return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), true, nil
+	return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), lease, true, nil
+}
+
+func (h *ConcurrencyHelper) TryAcquireManagedUserSlotForAPIKeyWithSettings(
+	ctx context.Context,
+	userID int64,
+	maxConcurrency int,
+	apiKeyID int64,
+	settings service.OpenAIAdmissionLeaseSettings,
+) (func(), *service.ManagedUserSlotLease, bool, error) {
+	releaseFunc, lease, acquired, err := h.tryAcquireManagedUserSlot(ctx, userID, maxConcurrency, &settings)
+	if err != nil || !acquired {
+		return releaseFunc, lease, acquired, err
+	}
+	return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), lease, true, nil
 }
 
 // AcquireOpenAIWSIngressLease bounds the whole client WebSocket lifecycle,
@@ -237,45 +277,82 @@ func (h *ConcurrencyHelper) TryAcquireAccountSlot(ctx context.Context, accountID
 	return result.ReleaseFunc, true, nil
 }
 
+// TryAcquireUpstreamAccountSlot acquires an owner-checked renewable slot used
+// by the OpenAI active admission policy.
+func (h *ConcurrencyHelper) TryAcquireUpstreamAccountSlot(
+	ctx context.Context,
+	accountID int64,
+	maxConcurrency int,
+	settings service.OpenAIAdmissionLeaseSettings,
+) (func(), *service.ManagedUpstreamAccountSlotLease, bool, error) {
+	result, err := h.concurrencyService.AcquireUpstreamAccountSlotLease(ctx, accountID, maxConcurrency, settings)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if result == nil || !result.Acquired {
+		return nil, nil, false, nil
+	}
+	return result.ReleaseFunc, result.UpstreamLease, true, nil
+}
+
 // AcquireUserSlotWithWait acquires a user concurrency slot, waiting if necessary.
 // For streaming requests, sends ping events during the wait.
 // streamStarted is updated if streaming response has begun.
 func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
-	return h.acquireUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted)
+	release, _, err := h.AcquireManagedUserSlotWithWait(c, userID, maxConcurrency, isStream, streamStarted)
+	return release, err
 }
 
 func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool) (func(), error) {
+	release, _, err := h.acquireManagedUserSlotWithWaitTimeout(c, userID, maxConcurrency, timeout, isStream, streamStarted, nil)
+	return release, err
+}
+
+func (h *ConcurrencyHelper) AcquireManagedUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), *service.ManagedUserSlotLease, error) {
+	return h.acquireManagedUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted, nil)
+}
+
+func (h *ConcurrencyHelper) AcquireManagedOpenAIUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool, settings service.OpenAIAdmissionLeaseSettings) (func(), *service.ManagedUserSlotLease, error) {
+	return h.acquireManagedUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted, &settings)
+}
+
+func (h *ConcurrencyHelper) acquireManagedUserSlotWithWaitTimeout(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, settings *service.OpenAIAdmissionLeaseSettings) (func(), *service.ManagedUserSlotLease, error) {
 	ctx := c.Request.Context()
 
 	// Try to acquire immediately
-	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
+	releaseFunc, lease, acquired, err := h.tryAcquireManagedUserSlot(ctx, userID, maxConcurrency, settings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if acquired {
-		return h.withAPIKeySlotFromGin(c, releaseFunc), nil
+		return h.withAPIKeySlotFromGin(c, releaseFunc), lease, nil
 	}
 
 	queueLimit := service.CalculateMaxWait(maxConcurrency) - maxConcurrency
 	if queueLimit < 1 {
 		queueLimit = 1
 	}
-	canWait, err := h.IncrementWaitCount(ctx, userID, queueLimit)
+	var canWait bool
+	if settings != nil {
+		canWait, err = h.concurrencyService.IncrementWaitCountStrict(ctx, userID, queueLimit)
+	} else {
+		canWait, err = h.IncrementWaitCount(ctx, userID, queueLimit)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !canWait {
-		return nil, &WaitQueueFullError{SlotType: "user"}
+		return nil, nil, &WaitQueueFullError{SlotType: "user"}
 	}
 	defer h.DecrementWaitCount(ctx, userID)
 
 	// Need to wait - handle streaming ping if needed
-	releaseFunc, err = h.waitForSlotWithPingTimeout(c, "user", userID, maxConcurrency, timeout, isStream, streamStarted, false)
+	result, err := h.waitForSlotWithPingTimeoutResult(c, "user", userID, maxConcurrency, timeout, isStream, streamStarted, false, settings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return h.withAPIKeySlotFromGin(c, releaseFunc), nil
+	return h.withAPIKeySlotFromGin(c, result.ReleaseFunc), result.UserLease, nil
 }
 
 func (h *ConcurrencyHelper) withAPIKeySlotFromGin(c *gin.Context, releaseFunc func()) func() {
@@ -332,11 +409,22 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
 func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
+	result, err := h.waitForSlotWithPingTimeoutResult(c, slotType, id, maxConcurrency, timeout, isStream, streamStarted, tryImmediate, nil)
+	if err != nil || result == nil {
+		return nil, err
+	}
+	return result.ReleaseFunc, nil
+}
+
+func (h *ConcurrencyHelper) waitForSlotWithPingTimeoutResult(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool, userLeaseSettings *service.OpenAIAdmissionLeaseSettings) (*service.AcquireResult, error) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
 	acquireSlot := func() (*service.AcquireResult, error) {
 		if slotType == "user" {
+			if userLeaseSettings != nil {
+				return h.concurrencyService.AcquireUserSlotWithLeaseSettings(ctx, id, maxConcurrency, *userLeaseSettings)
+			}
 			return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
 		}
 		return h.concurrencyService.AcquireAccountSlot(ctx, id, maxConcurrency)
@@ -348,7 +436,7 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 			return nil, err
 		}
 		if result.Acquired {
-			return result.ReleaseFunc, nil
+			return result, nil
 		}
 	}
 
@@ -409,7 +497,7 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 			}
 
 			if result.Acquired {
-				return result.ReleaseFunc, nil
+				return result, nil
 			}
 			backoff = nextBackoff(backoff)
 			timer.Reset(backoff)
@@ -420,6 +508,80 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 // AcquireAccountSlotWithWaitTimeout acquires an account slot with a custom timeout (keeps SSE ping).
 func (h *ConcurrencyHelper) AcquireAccountSlotWithWaitTimeout(c *gin.Context, accountID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool) (func(), error) {
 	return h.waitForSlotWithPingTimeout(c, "account", accountID, maxConcurrency, timeout, isStream, streamStarted, true)
+}
+
+// AcquireUpstreamAccountSlotWithWaitTimeout is the renewable-lease equivalent
+// of AcquireAccountSlotWithWaitTimeout. It keeps the existing SSE wait pings
+// while returning the managed owner token needed by the attempt callback.
+func (h *ConcurrencyHelper) AcquireUpstreamAccountSlotWithWaitTimeout(
+	c *gin.Context,
+	accountID int64,
+	maxConcurrency int,
+	timeout time.Duration,
+	isStream bool,
+	streamStarted *bool,
+	settings service.OpenAIAdmissionLeaseSettings,
+) (func(), *service.ManagedUpstreamAccountSlotLease, error) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	defer cancel()
+
+	tryAcquire := func() (func(), *service.ManagedUpstreamAccountSlotLease, bool, error) {
+		return h.TryAcquireUpstreamAccountSlot(ctx, accountID, maxConcurrency, settings)
+	}
+	if release, lease, acquired, err := tryAcquire(); err != nil || acquired {
+		return release, lease, err
+	}
+
+	needPing := isStream && h.pingFormat != ""
+	var flusher http.Flusher
+	if needPing {
+		var ok bool
+		flusher, ok = c.Writer.(http.Flusher)
+		if !ok {
+			return nil, nil, fmt.Errorf("streaming not supported")
+		}
+	}
+	var pingCh <-chan time.Time
+	if needPing {
+		pingTicker := time.NewTicker(h.pingInterval)
+		defer pingTicker.Stop()
+		pingCh = pingTicker.C
+	}
+
+	backoff := initialBackoff
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			if parentErr := c.Request.Context().Err(); parentErr != nil {
+				return nil, nil, parentErr
+			}
+			return nil, nil, &ConcurrencyError{SlotType: "account", IsTimeout: true}
+		case <-pingCh:
+			if !*streamStarted {
+				c.Header("Content-Type", "text/event-stream")
+				c.Header("Cache-Control", "no-cache")
+				c.Header("Connection", "keep-alive")
+				c.Header("X-Accel-Buffering", "no")
+				*streamStarted = true
+			}
+			if _, err := fmt.Fprint(c.Writer, string(h.pingFormat)); err != nil {
+				return nil, nil, err
+			}
+			flusher.Flush()
+		case <-timer.C:
+			release, lease, acquired, err := tryAcquire()
+			if err != nil {
+				return nil, nil, err
+			}
+			if acquired {
+				return release, lease, nil
+			}
+			backoff = nextBackoff(backoff)
+			timer.Reset(backoff)
+		}
+	}
 }
 
 // nextBackoff 计算下一次退避时间

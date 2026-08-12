@@ -20,7 +20,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, params?: Record<string, unknown>) =>
+        params?.amount ? `${key}|${String(params.amount)}` : key
     })
   }
 })
@@ -613,6 +614,113 @@ describe('AccountUsageCell', () => {
   expect(getUsage).toHaveBeenCalledWith(2004)
   expect(wrapper.text()).toContain('5h|100|106540000')
   expect(wrapper.text()).toContain('7d|100|106540000')
+  })
+
+  it('OpenAI OAuth 根据 7d 账号计费和使用率展示周额度预估及优质标签', async () => {
+    getUsage.mockResolvedValue({
+      seven_day: {
+        utilization: 10,
+        resets_at: '2026-03-13T12:00:00Z',
+        remaining_seconds: 3600,
+        window_stats: {
+          requests: 20,
+          tokens: 2000,
+          cost: 17,
+          standard_cost: 17,
+          user_cost: 25
+        }
+      }
+    })
+
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          id: 2050,
+          platform: 'openai',
+          type: 'oauth',
+          extra: {}
+        })
+      },
+      global: {
+        stubs: {
+          UsageProgressBar: true,
+          AccountQuotaInfo: true,
+          OpenAIQuotaResetCell: true
+        }
+      }
+    })
+
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="openai-weekly-quota-estimate"]').text())
+      .toContain('admin.accounts.quotaEstimate.estimatedWeeklyQuota|170.00')
+    expect(wrapper.find('[data-test="openai-weekly-quota-quality-good"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="openai-weekly-quota-quality-poor"]').exists()).toBe(false)
+  })
+
+  it('OpenAI OAuth 使用自定义阈值，并在无正使用率样本时不展示预估', async () => {
+    getUsage.mockResolvedValueOnce({
+      seven_day: {
+        utilization: 10,
+        resets_at: null,
+        remaining_seconds: 0,
+        window_stats: {
+          requests: 2,
+          tokens: 200,
+          cost: 10,
+          standard_cost: 10,
+          user_cost: 10
+        }
+      }
+    })
+
+    const poorWrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ id: 2051, platform: 'openai', type: 'oauth', extra: {} }),
+        quotaEstimateSettings: {
+          low_quality_threshold_usd: 110,
+          high_quality_threshold_usd: 140
+        }
+      },
+      global: {
+        stubs: {
+          UsageProgressBar: true,
+          AccountQuotaInfo: true,
+          OpenAIQuotaResetCell: true
+        }
+      }
+    })
+    await flushPromises()
+    expect(poorWrapper.find('[data-test="openai-weekly-quota-quality-poor"]').exists()).toBe(true)
+
+    getUsage.mockResolvedValueOnce({
+      seven_day: {
+        utilization: 0,
+        resets_at: null,
+        remaining_seconds: 0,
+        window_stats: {
+          requests: 2,
+          tokens: 200,
+          cost: 10,
+          standard_cost: 10,
+          user_cost: 10
+        }
+      }
+    })
+    const noSampleWrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ id: 2052, platform: 'openai', type: 'oauth', extra: {} })
+      },
+      global: {
+        stubs: {
+          UsageProgressBar: true,
+          AccountQuotaInfo: true,
+          OpenAIQuotaResetCell: true
+        }
+      }
+    })
+    await flushPromises()
+    expect(noSampleWrapper.find('[data-test="openai-weekly-quota-estimate"]').exists()).toBe(false)
   })
 
   it('Key 账号会展示 today stats 徽章并带 A/U 提示', async () => {

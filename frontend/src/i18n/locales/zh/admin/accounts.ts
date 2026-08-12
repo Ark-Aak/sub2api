@@ -126,6 +126,25 @@ export default {
         hint: '显示格式为“分组名 / 基础分 / 粘性加分”。基础分按当前筛选条件限定的候选账号计算，包含优先级、负载、排队、错误率、首包延迟、重置窗口、额度余量、计费倍率等因子；粘性加分只在开启粘性加权时用于 previous_response_id 或 session_hash。分数越大越优先。'
       },
       usageWindowsHint: '“5h / 7d”是上游账号（如 OpenAI ChatGPT、Claude）官方的滚动用量窗口限制，由上游对账号设定，并非 sub2api 配置，也与你映射的模型无关。窗口滚动到期后用量会自动重置，无法在 sub2api 端解除该限制。',
+      quotaEstimate: {
+        settingsEntry: '周额度预估设置',
+        settingsTitle: '周额度预估设置',
+        settingsDescription: '仅对同时具有 7d 使用率和窗口账号计费样本的 OpenAI OAuth 账号显示预估；无有效样本时不显示，也不会标记账号质量。',
+        formula: '预估周额度 = 7d 窗口账号计费 ÷（当前 7d 使用率 ÷ 100）',
+        estimatedWeeklyQuota: '预估周额度 ${amount}',
+        poor: '劣质',
+        good: '优质',
+        lowThreshold: '劣质阈值',
+        lowThresholdHint: '预估额度严格低于此值时标记为“劣质”。',
+        highThreshold: '优质阈值',
+        highThresholdHint: '预估额度严格高于此值时标记为“优质”。',
+        invalidThreshold: '请输入大于或等于 0 的有效美元金额。',
+        thresholdOrderError: '劣质阈值必须小于优质阈值。',
+        loadFailed: '周额度预估阈值加载失败，未打开编辑窗口。请重试。',
+        saving: '保存中...',
+        saveSuccess: '周额度预估阈值已更新',
+        saveFailed: '周额度预估阈值保存失败'
+      },
       ollamaCloud: {
         title: 'Ollama Cloud 用量',
         sessionSecurityHint: '浏览器会话会加密落库，且只发送到固定的 Ollama 官方设置页。',

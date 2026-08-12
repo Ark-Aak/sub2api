@@ -3382,6 +3382,11 @@ func TestExtractOpenAIUsageFromJSONBytes_AcceptsResponseAndChatUsageShapes(t *te
 	usage, ok = extractOpenAIUsageFromJSONBytes([]byte(`{"usage":{"input_tokens":20,"output_tokens":2,"cache_read_input_tokens":19,"input_tokens_details":{"cached_tokens":0}}}`))
 	require.True(t, ok)
 	require.Zero(t, usage.CacheReadInputTokens, "官方嵌套缓存读取字段显式为零时仍应优先于兼容顶层别名")
+	require.True(t, usage.CacheReadInputTokensPresent)
+
+	usage, ok = extractOpenAIUsageFromJSONBytes([]byte(`{"usage":{"input_tokens":20,"output_tokens":2}}`))
+	require.True(t, ok)
+	require.False(t, usage.CacheReadInputTokensPresent, "缺失缓存字段必须保持 unknown，而不是显式 cold")
 }
 
 func TestExtractCodexFinalResponse_SampleReplay(t *testing.T) {

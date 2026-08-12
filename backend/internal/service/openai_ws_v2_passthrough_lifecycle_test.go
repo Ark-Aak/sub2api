@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,93 @@ import (
 type stagedPassthroughFrame struct {
 	messageType coderws.MessageType
 	payload     []byte
+}
+
+type passthroughModeAttempt struct {
+	ctx context.Context
+}
+
+func (a *passthroughModeAttempt) Context() context.Context           { return a.ctx }
+func (a *passthroughModeAttempt) SemanticDelivered(time.Duration)    {}
+func (a *passthroughModeAttempt) Finish(*OpenAIForwardResult, error) {}
+func (a *passthroughModeAttempt) Abandon(error)                      {}
+
+func TestOpenAIWSPassthroughAdmissionModeGatesRelaySemantics(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		mode string
+	}{
+		{name: "off", mode: OpenAIAdmissionPolicyModeOff},
+		{name: "shadow", mode: OpenAIAdmissionPolicyModeShadow},
+		{name: "rollout_miss", mode: OpenAIAdmissionPolicyModeOff},
+		{name: "active", mode: OpenAIAdmissionPolicyModeActive},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			policy := DefaultOpenAIAdmissionPolicySettings()
+			policy.Mode = tc.mode
+			attempt := &passthroughModeAttempt{
+				ctx: WithOpenAIAdmissionPolicySnapshot(context.Background(), *policy),
+			}
+			coordinator := newOpenAIWSPassthroughTurnCoordinator(&OpenAIWSIngressHooks{
+				BeginTurn: func(int, []byte, string) (OpenAIWSTurnAttempt, error) {
+					return attempt, nil
+				},
+			}, nil)
+
+			require.NoError(t, coordinator.begin(1, []byte(`{"type":"response.create"}`), "gpt-5"))
+			require.Equal(t, tc.mode == OpenAIAdmissionPolicyModeActive, coordinator.admissionActive())
+			require.Equal(t, tc.mode != OpenAIAdmissionPolicyModeActive, coordinator.preserveLegacyRelaySemantics())
+			_, finished := coordinator.finishTerminal(&OpenAIForwardResult{})
+			require.True(t, finished)
+			require.Equal(t, tc.mode != OpenAIAdmissionPolicyModeActive, coordinator.preserveLegacyRelaySemantics())
+		})
+	}
+}
+
+func TestOpenAIWSPassthroughCancellationCloseIsModeGated(t *testing.T) {
+	t.Parallel()
+
+	status, reason := openAIWSPassthroughCancellationClose(false, ErrOpenAIWSIngressLeaseLost)
+	require.Equal(t, coderws.StatusTryAgainLater, status)
+	require.Equal(t, openAIWSPassthroughIngressLeaseLostReason, reason)
+
+	status, reason = openAIWSPassthroughCancellationClose(false, ErrUserSlotLeaseLost)
+	require.Equal(t, coderws.StatusGoingAway, status)
+	require.Equal(t, "websocket request canceled", reason)
+
+	status, reason = openAIWSPassthroughCancellationClose(true, ErrUserSlotLeaseLost)
+	require.Equal(t, coderws.StatusTryAgainLater, status)
+	require.Equal(t, openAIWSPassthroughCapacityLeaseLostReason, reason)
+}
+
+func TestOpenAIWSPassthroughCapacityLeaseLossClassification(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{
+		ErrOpenAIWSIngressLeaseLost,
+		ErrUpstreamAccountSlotLeaseLost,
+		ErrUserSlotLeaseLost,
+		ErrOpenAIAccountHealthProbeOwnershipLost,
+	} {
+		require.True(t, isOpenAIWSPassthroughCapacityLeaseLoss(cause))
+		turnErr := wrapOpenAIWSIngressTurnError("upstream_message", cause, false)
+		require.True(t, isOpenAIWSPassthroughCapacityLeaseLoss(turnErr))
+		require.True(t, openAIWSPassthroughShouldAbandonTurn(
+			&openaiwsv2.RelayExit{Stage: "upstream_message", Err: cause},
+			NewOpenAIWSClientCloseError(
+				coderws.StatusTryAgainLater,
+				openAIWSPassthroughCapacityLeaseLostReason,
+				turnErr,
+			),
+		))
+	}
+
+	require.False(t, isOpenAIWSPassthroughCapacityLeaseLoss(context.Canceled))
 }
 
 type stagedPassthroughConn struct {

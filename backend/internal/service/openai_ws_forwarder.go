@@ -114,6 +114,25 @@ func (e *openAIWSIngressTurnError) Unwrap() error {
 	return e.cause
 }
 
+// ShouldReportAccountScheduleFailure separates client-owned transport exits
+// from failures attributable to the selected upstream account. The handler may
+// still close the client connection, but must not feed these stages back into
+// scheduler health or temporary account disabling.
+func (e *openAIWSIngressTurnError) ShouldReportAccountScheduleFailure() bool {
+	if e == nil {
+		return false
+	}
+	if IsOpenAIAdmissionCapacityLoss(e.cause) {
+		return false
+	}
+	switch strings.TrimSpace(e.stage) {
+	case "read_client", "write_client", "client_disconnected_before_terminal", "drain_timeout", "idle_timeout":
+		return false
+	default:
+		return true
+	}
+}
+
 func wrapOpenAIWSIngressTurnError(stage string, cause error, wroteDownstream bool) error {
 	if cause == nil {
 		return nil
@@ -225,10 +244,23 @@ type OpenAIWSIngressHooks struct {
 	ResolveFastModePolicy func(turn int) string
 	BeforeTurn            func(turn int) error
 	BeforeRequest         func(turn int, payload []byte, originalModel string) error
+	// BeginTurn creates the exactly-once admission lifecycle after local request
+	// validation and before the first upstream operation for that turn.
+	BeginTurn func(turn int, payload []byte, originalModel string) (OpenAIWSTurnAttempt, error)
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
 	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
+}
+
+// OpenAIWSTurnAttempt owns one logical response.create turn. SemanticDelivered
+// must only be called after a semantic frame is successfully written to the
+// downstream client. Finish and Abandon are both idempotent terminals.
+type OpenAIWSTurnAttempt interface {
+	Context() context.Context
+	SemanticDelivered(ttft time.Duration)
+	Finish(result *OpenAIForwardResult, turnErr error)
+	Abandon(cause error)
 }
 
 func openAIWSFastModePolicyContext(ctx context.Context, hooks *OpenAIWSIngressHooks, turn int) context.Context {
@@ -323,6 +355,20 @@ func (s *OpenAIGatewayService) openAIWSReadTimeout() time.Duration {
 		return time.Duration(s.cfg.Gateway.OpenAIWS.ReadTimeoutSeconds) * time.Second
 	}
 	return 15 * time.Minute
+}
+
+func (s *OpenAIGatewayService) openAIWSUpstreamDrainTimeout(ctx context.Context) time.Duration {
+	policy, pinned := openAIAdmissionPolicyFromContext(ctx)
+	if !pinned || policy.Mode != OpenAIAdmissionPolicyModeActive {
+		// Zero means "use the transport's legacy behavior": native ingress
+		// keeps its existing per-read timeout, while the v2 relay applies its
+		// historical short best-effort drain default.
+		return 0
+	}
+	if policy.Lease.UpstreamDrainTimeoutSeconds > 0 {
+		return time.Duration(policy.Lease.UpstreamDrainTimeoutSeconds) * time.Second
+	}
+	return 30 * time.Second
 }
 
 func (s *OpenAIGatewayService) openAIWSPassthroughIdleTimeout() time.Duration {

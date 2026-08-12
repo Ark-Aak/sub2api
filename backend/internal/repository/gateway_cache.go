@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -22,6 +23,32 @@ var refreshSessionOwnerTTLScript = redis.NewScript(`
 		return 0
 	end
 	return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+`)
+
+// Legacy sticky mutations are still authoritative in off/shadow admission
+// modes. Invalidate any revisioned binding and migration memory in the same
+// Redis transaction so switching back to active cannot resurrect a stale v2
+// owner. The generation key is deliberately not a KEYS argument and survives;
+// lazy v2 import will advance it and fence every pre-invalidation CAS token.
+var setLegacySessionBindingScript = redis.NewScript(`
+	local ttlMs = tonumber(ARGV[2])
+	if ttlMs > 0 then
+		redis.call('SET', KEYS[1], ARGV[1], 'PX', ttlMs)
+	else
+		redis.call('SET', KEYS[1], ARGV[1])
+	end
+	redis.call('DEL', KEYS[2], KEYS[3])
+	return 1
+`)
+
+var refreshLegacySessionBindingScript = redis.NewScript(`
+	local refreshed = redis.call('PEXPIRE', KEYS[1], ARGV[1])
+	redis.call('DEL', KEYS[2], KEYS[3])
+	return refreshed
+`)
+
+var deleteLegacySessionBindingScript = redis.NewScript(`
+	return redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
 `)
 
 type gatewayCache struct {
@@ -42,6 +69,10 @@ func buildSessionOwnerKey(userID int64, source, sessionHash string) string {
 	return fmt.Sprintf("%s%d:%s:%s", stickySessionOwnerPrefix, userID, source, sessionHash)
 }
 
+func isOpenAIStickySessionCacheKey(sessionHash string) bool {
+	return strings.HasPrefix(sessionHash, "openai:")
+}
+
 func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	accountID, err := c.rdb.Get(ctx, key).Int64()
@@ -55,13 +86,40 @@ func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, s
 }
 
 func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Set(ctx, key, accountID, ttl).Err()
+	legacyKey := buildSessionKey(groupID, sessionHash)
+	if !isOpenAIStickySessionCacheKey(sessionHash) {
+		return c.rdb.Set(ctx, legacyKey, accountID, ttl).Err()
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttl > 0 && ttlMs == 0 {
+		ttlMs = 1
+	}
+	_, err := setLegacySessionBindingScript.Run(
+		ctx,
+		c.rdb,
+		[]string{legacyKey, buildSessionV2Key(groupID, sessionHash), openAIStickyMigrationKey(groupID, sessionHash)},
+		accountID,
+		ttlMs,
+	).Result()
+	return err
 }
 
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
-	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Expire(ctx, key, ttl).Err()
+	legacyKey := buildSessionKey(groupID, sessionHash)
+	if !isOpenAIStickySessionCacheKey(sessionHash) {
+		return c.rdb.Expire(ctx, legacyKey, ttl).Err()
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttl > 0 && ttlMs == 0 {
+		ttlMs = 1
+	}
+	_, err := refreshLegacySessionBindingScript.Run(
+		ctx,
+		c.rdb,
+		[]string{legacyKey, buildSessionV2Key(groupID, sessionHash), openAIStickyMigrationKey(groupID, sessionHash)},
+		ttlMs,
+	).Result()
+	return err
 }
 
 // DeleteSessionAccountID 删除粘性会话与账号的绑定关系。
@@ -72,8 +130,16 @@ func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, ses
 // Called when the bound account becomes unavailable (e.g., error status, disabled,
 // or unschedulable), allowing subsequent requests to select a new available account.
 func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string) error {
-	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Del(ctx, key).Err()
+	legacyKey := buildSessionKey(groupID, sessionHash)
+	if !isOpenAIStickySessionCacheKey(sessionHash) {
+		return c.rdb.Del(ctx, legacyKey).Err()
+	}
+	_, err := deleteLegacySessionBindingScript.Run(
+		ctx,
+		c.rdb,
+		[]string{legacyKey, buildSessionV2Key(groupID, sessionHash), openAIStickyMigrationKey(groupID, sessionHash)},
+	).Result()
+	return err
 }
 
 func (c *gatewayCache) SetSessionOwnerGroupID(ctx context.Context, userID int64, source, sessionHash string, groupID int64, ttl time.Duration) (bool, error) {
@@ -103,6 +169,8 @@ func (c *gatewayCache) RefreshSessionOwnerTTL(ctx context.Context, userID int64,
 var _ service.CyberSessionBlockStore = (*gatewayCache)(nil)
 var _ service.LiveCallStore = (*gatewayCache)(nil)
 var _ service.SessionOwnerStore = (*gatewayCache)(nil)
+var _ service.OpenAIAccountHealthCircuitStore = (*gatewayCache)(nil)
+var _ service.OpenAIStickyMigrationStore = (*gatewayCache)(nil)
 
 const cyberSessionBlockPrefix = "cyber_session_block:"
 

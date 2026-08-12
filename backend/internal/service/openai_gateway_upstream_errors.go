@@ -322,6 +322,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 ) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
+	writeFinalJSON := func(status int, data any) error {
+		return writeOpenAIFinalResponse(ctx, c, func() error {
+			MarkResponseCommitted(c)
+			return renderOpenAIFinalJSON(c, status, data)
+		})
+	}
 
 	// cyber_policy 硬阻断：透传上游原始错误体给客户端（不重包成通用 502），不冷却账号。
 	// 当前请求恒透传（需求1）；标记供 handler 事后写风控/邮件。400 cyber 不可 failover
@@ -334,12 +340,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			UpstreamStatus: resp.StatusCode,
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		contentType := resp.Header.Get("Content-Type")
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, body)
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			MarkResponseCommitted(c)
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -348,14 +359,18 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		MarkResponseCommitted(c)
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"type":    "invalid_request_error",
-				"message": clientMsg,
-			},
-		})
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			MarkResponseCommitted(c)
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			return renderOpenAIFinalJSON(c, http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "invalid_request_error",
+					"message": clientMsg,
+				},
+			})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
@@ -413,13 +428,14 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		"upstream_error",
 		"Upstream request failed",
 	); matched {
-		MarkResponseCommitted(c)
-		c.JSON(status, gin.H{
+		if writeErr := writeFinalJSON(status, gin.H{
 			"error": gin.H{
 				"type":    errType,
 				"message": errMsg,
 			},
-		})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		if upstreamMsg == "" {
 			upstreamMsg = errMsg
 		}
@@ -441,13 +457,14 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
 		})
-		MarkResponseCommitted(c)
-		c.JSON(http.StatusInternalServerError, gin.H{
+		if writeErr := writeFinalJSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
 				"type":    "upstream_error",
 				"message": "Upstream gateway error",
 			},
-		})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d (not in custom error codes)", resp.StatusCode)
 		}
@@ -486,8 +503,6 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		}
 	}
 
-	MarkResponseCommitted(c)
-
 	// Return appropriate error response
 	var errType, errMsg string
 	var statusCode int
@@ -518,12 +533,14 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errMsg = upstreamMsg
 	}
 
-	c.JSON(statusCode, gin.H{
+	if writeErr := writeFinalJSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
 			"message": errMsg,
 		},
-	})
+	}); writeErr != nil {
+		return nil, writeErr
+	}
 
 	if upstreamMsg == "" {
 		return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
@@ -549,6 +566,14 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 ) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
+	attemptCtx := openAIUpstreamResponseContext(resp)
+	writeFinalError := func(status int, errType, message string) error {
+		return writeOpenAIFinalResponse(attemptCtx, c, func() error {
+			MarkResponseCommitted(c)
+			writeError(c, status, errType, message)
+			return nil
+		})
+	}
 
 	// cyber_policy：兼容路径（Chat Completions / Anthropic）以各自格式回写错误，
 	// 不原样透传 responses 格式的 cyber body（否则对下游格式不合法）。cyber 是上游网络
@@ -566,7 +591,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		if clientMsg == "" {
 			clientMsg = "Request blocked by upstream cyber-security policy"
 		}
-		writeError(c, resp.StatusCode, "invalid_request_error", clientMsg)
+		if writeErr := writeFinalError(resp.StatusCode, "invalid_request_error", clientMsg); writeErr != nil {
+			return nil, writeErr
+		}
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -575,8 +602,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
-		MarkResponseCommitted(c)
-		writeError(c, http.StatusForbidden, "invalid_request_error", clientMsg)
+		if writeErr := writeFinalError(http.StatusForbidden, "invalid_request_error", clientMsg); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
@@ -601,8 +629,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		c, account.Platform, resp.StatusCode, body,
 		http.StatusBadGateway, "api_error", "Upstream request failed",
 	); matched {
-		MarkResponseCommitted(c)
-		writeError(c, status, errType, errMsg)
+		if writeErr := writeFinalError(status, errType, errMsg); writeErr != nil {
+			return nil, writeErr
+		}
 		if upstreamMsg == "" {
 			upstreamMsg = errMsg
 		}
@@ -625,8 +654,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
 		})
-		MarkResponseCommitted(c)
-		writeError(c, http.StatusInternalServerError, "api_error", "Upstream gateway error")
+		if writeErr := writeFinalError(http.StatusInternalServerError, "api_error", "Upstream gateway error"); writeErr != nil {
+			return nil, writeErr
+		}
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d (not in custom error codes)", resp.StatusCode)
 		}
@@ -663,8 +693,6 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		}
 	}
 
-	MarkResponseCommitted(c)
-
 	// Map status code to error type and write response
 	errType := "api_error"
 	switch {
@@ -678,6 +706,8 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
-	writeError(c, resp.StatusCode, errType, upstreamMsg)
+	if writeErr := writeFinalError(resp.StatusCode, errType, upstreamMsg); writeErr != nil {
+		return nil, writeErr
+	}
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

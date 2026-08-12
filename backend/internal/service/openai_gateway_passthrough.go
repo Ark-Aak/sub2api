@@ -56,12 +56,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			rejectMsg := "OpenAI codex passthrough requires a non-empty instructions field"
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 			logOpenAIPassthroughInstructionsRejected(ctx, c, account, reqModel, rejectReason, body)
-			c.JSON(http.StatusForbidden, gin.H{
-				"error": gin.H{
-					"type":    "forbidden_error",
-					"message": rejectMsg,
-				},
-			})
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				return renderOpenAIFinalJSON(c, http.StatusForbidden, gin.H{
+					"error": gin.H{
+						"type":    "forbidden_error",
+						"message": rejectMsg,
+					},
+				})
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("openai passthrough rejected before upstream: %s", rejectReason)
 		}
 		if isOpenAICodexModel(reqModel) && !gjson.GetBytes(body, "instructions").Exists() {
@@ -104,7 +108,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	if policyErr != nil {
 		var blocked *OpenAIFastBlockedError
 		if errors.As(policyErr, &blocked) {
-			writeOpenAIFastPolicyBlockedResponse(c, blocked)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				writeOpenAIFastPolicyBlockedResponse(c, blocked)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 		}
 		return nil, policyErr
 	}
@@ -123,12 +132,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	)
 	if imageIntent && !GroupAllowsImageGeneration(apiKeyGroup(apiKey)) {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"type":    "permission_error",
-				"message": ImageGenerationPermissionMessage(),
-			},
-		})
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			return renderOpenAIFinalJSON(c, http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "permission_error",
+					"message": ImageGenerationPermissionMessage(),
+				},
+			})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, errors.New("image generation disabled for group")
 	}
 	imageBillingModel := ""
@@ -139,13 +152,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		imageCfg, imageCfgErr := resolveOpenAIResponsesImageBillingConfigDetailedFromBody(body, reqModel)
 		if imageCfgErr != nil {
 			setOpsUpstreamError(c, http.StatusBadRequest, imageCfgErr.Error(), "")
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": gin.H{
-					"type":    "invalid_request_error",
-					"message": imageCfgErr.Error(),
-					"param":   "size",
-				},
-			})
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				return renderOpenAIFinalJSON(c, http.StatusBadRequest, gin.H{
+					"error": gin.H{
+						"type":    "invalid_request_error",
+						"message": imageCfgErr.Error(),
+						"param":   "size",
+					},
+				})
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, imageCfgErr
 		}
 		imageBillingModel = imageCfg.Model
@@ -558,7 +575,7 @@ func validOpenAIPassthroughRetryAfter(raw string, now time.Time) bool {
 	return err == nil && parsed.After(now)
 }
 
-func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, upstreamHeaders http.Header) {
+func writeSanitizedOpenAIPassthroughError(ctx context.Context, c *gin.Context, upstreamStatus int, upstreamHeaders http.Header) error {
 	downstreamStatus := upstreamStatus
 	message := "Upstream request failed"
 	switch upstreamStatus {
@@ -573,14 +590,14 @@ func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, up
 			message = "Upstream service temporarily unavailable"
 		}
 	}
-	writeOpenAIPassthroughErrorEnvelope(c, downstreamStatus, upstreamHeaders, message)
+	return writeOpenAIPassthroughErrorEnvelope(ctx, c, downstreamStatus, upstreamHeaders, message)
 }
 
 // writeOpenAIPassthroughErrorEnvelope 以本地 JSON 信封 + 净化后的头策略写出
 // 错误响应；message 由调用方决定（净化通用文案或脱敏后的上游消息）。
-func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, message string) {
+func writeOpenAIPassthroughErrorEnvelope(ctx context.Context, c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, message string) error {
 	if c == nil {
-		return
+		return nil
 	}
 	body, _ := json.Marshal(gin.H{
 		"error": gin.H{
@@ -588,11 +605,14 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 			"message": message,
 		},
 	})
-	if writeOpenAICompactSSEBridge(c, downstreamStatus, body) {
-		return
-	}
-	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
-	c.Data(downstreamStatus, "application/json; charset=utf-8", body)
+	return writeOpenAIFinalResponse(ctx, c, func() error {
+		MarkResponseCommitted(c)
+		if writeOpenAICompactSSEBridge(c, downstreamStatus, body) {
+			return nil
+		}
+		writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
+		return renderOpenAIFinalData(c, downstreamStatus, "application/json; charset=utf-8", body)
+	})
 }
 
 func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
@@ -649,7 +669,6 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	requestBody []byte,
 	responseBody []byte,
 ) error {
-	MarkResponseCommitted(c)
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
 
 	// cyber_policy 仍按原始 body 打内部标记，供 handler 事后写风控/邮件；面向客户端的
@@ -700,9 +719,13 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// 已保证不切号），其文案对客户端可操作（如触发自动压缩）；在净化信封内保留
 	// 脱敏后的上游消息，而不是抹成通用文案。
 	if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
-		writeOpenAIPassthroughErrorEnvelope(c, resp.StatusCode, resp.Header, upstreamMsg)
+		if writeErr := writeOpenAIPassthroughErrorEnvelope(ctx, c, resp.StatusCode, resp.Header, upstreamMsg); writeErr != nil {
+			return writeErr
+		}
 	} else {
-		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
+		if writeErr := writeSanitizedOpenAIPassthroughError(ctx, c, resp.StatusCode, resp.Header); writeErr != nil {
+			return writeErr
+		}
 	}
 
 	return fmt.Errorf("upstream error: %d (client response sanitized)", resp.StatusCode)
@@ -1165,20 +1188,46 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 	// pendingLines 在首个可见输出前保留前导事件，确保无输出失败仍可安全 failover。
 	pendingLines := make([]string, 0, 8)
-	// flushPending 表示已写入但未到 SSE 空行边界的脏状态；defer 兜底函数退出前的残留，断连后不再 Flush。
-	flushPending := false
-	flushPendingOutput := func() {
-		if clientDisconnected || !flushPending {
+	// Stage one complete SSE event so lease-loss serialization spans only the
+	// downstream write/flush operation and never waits on the next upstream line.
+	eventLines := make([]string, 0, 4)
+	eventStartsClientOutput := false
+	eventStartsSemanticOutput := false
+	eventStartsFinalOutput := false
+	outputDeliveryInFlight := false
+	finishOutputDelivery := func(bool) {}
+	var outputDeliveryErr error
+	beginOutputDelivery := func(semantic bool) bool {
+		if outputDeliveryInFlight || clientDisconnected {
+			return outputDeliveryInFlight
+		}
+		var allowed bool
+		if semantic {
+			finishOutputDelivery, allowed = TryBeginOpenAIFirstSemanticOutputDelivery(ctx, time.Since(startTime))
+		} else {
+			finishOutputDelivery, allowed = TryBeginOpenAIFinalOutputDelivery(ctx)
+		}
+		if !allowed {
+			outputDeliveryErr = openAIFirstSemanticOutputDeliveryRejectedError(ctx)
+			clientDisconnected = true
+			return false
+		}
+		outputDeliveryInFlight = true
+		return true
+	}
+	resolveOutputDelivery := func(delivered bool) {
+		if !outputDeliveryInFlight {
 			return
 		}
-		flusher.Flush()
-		flushPending = false
+		finishOutputDelivery(delivered)
+		finishOutputDelivery = func(bool) {}
+		outputDeliveryInFlight = false
 	}
-	defer flushPendingOutput()
 	writePendingLines := func() bool {
 		for _, pending := range pendingLines {
 			if _, err := fmt.Fprintln(w, pending); err != nil {
 				clientDisconnected = true
+				resolveOutputDelivery(false)
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				return false
 			}
@@ -1186,6 +1235,47 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		pendingLines = pendingLines[:0]
 		return true
 	}
+	dispatchEvent := func() {
+		if len(eventLines) == 0 {
+			return
+		}
+		lines := append([]string(nil), eventLines...)
+		startsClientOutput := eventStartsClientOutput
+		startsSemanticOutput := eventStartsSemanticOutput
+		startsFinalOutput := eventStartsFinalOutput
+		eventLines = eventLines[:0]
+		eventStartsClientOutput = false
+		eventStartsSemanticOutput = false
+		eventStartsFinalOutput = false
+
+		if clientDisconnected {
+			return
+		}
+		if !clientOutputStarted && !startsClientOutput {
+			pendingLines = append(pendingLines, lines...)
+			return
+		}
+		if startsSemanticOutput || startsFinalOutput {
+			if !beginOutputDelivery(startsSemanticOutput) {
+				return
+			}
+		}
+		if !clientOutputStarted && len(pendingLines) > 0 && !writePendingLines() {
+			return
+		}
+		for _, line := range lines {
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				clientDisconnected = true
+				resolveOutputDelivery(false)
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+				return
+			}
+			clientOutputStarted = true
+		}
+		flusher.Flush()
+		resolveOutputDelivery(startsSemanticOutput || startsFinalOutput)
+	}
+	defer func() { resolveOutputDelivery(false) }()
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -1211,6 +1301,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
 		lineStartsClientOutput := false
+		lineStartsSemanticOutput := false
+		lineStartsFinalOutput := false
 		forceFlushFailedEvent := false
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
@@ -1247,6 +1339,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			eventType := strings.TrimSpace(gjson.Get(trimmedData, "type").String())
 			if eventType == "response.failed" {
+				MarkOpenAIUpstreamAttemptFailed(ctx)
 				failedMessage = extractOpenAISSEErrorMessage(dataBytes)
 				// response.failed 自带上游已消耗的 usage（input token 通常已扣）；必须先解析
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
@@ -1267,14 +1360,18 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 						// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 						// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 						s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "http_error", dataBytes, failedMessage)
-						MarkResponseCommitted(c)
-						c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-						c.JSON(status, gin.H{
-							"error": gin.H{
-								"type":    errType,
-								"message": errMsg,
-							},
-						})
+						if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+							MarkResponseCommitted(c)
+							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+							return renderOpenAIFinalJSON(c, status, gin.H{
+								"error": gin.H{
+									"type":    errType,
+									"message": errMsg,
+								},
+							})
+						}); writeErr != nil {
+							return resultWithUsage(), writeErr
+						}
 						return resultWithUsage(), fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 					}
 					if openAIStreamFailedEventShouldFailover(dataBytes, failedMessage) {
@@ -1290,6 +1387,16 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			if openAIStreamEventIsTerminal(trimmedData) {
 				sawTerminalEvent = true
+				if isOpenAIWSTerminalEvent(eventType) {
+					switch eventType {
+					case "response.completed", "response.done":
+						MarkOpenAIUpstreamAttemptSucceeded(ctx)
+					default:
+						MarkOpenAIUpstreamAttemptFailed(ctx)
+					}
+				} else if trimmedData == "[DONE]" {
+					MarkOpenAIUpstreamAttemptSucceeded(ctx)
+				}
 			}
 			if responseID == "" {
 				responseID = extractOpenAIResponseIDFromJSONBytes(dataBytes)
@@ -1304,38 +1411,36 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
 			}
+			lineStartsSemanticOutput = OpenAIWSPayloadStartsSemanticOutput(dataBytes)
+			lineStartsFinalOutput = isOpenAIWSTerminalEvent(eventType)
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
-			if firstTokenMs == nil && lineStartsClientOutput && trimmedData != "[DONE]" {
+			if firstTokenMs == nil && lineStartsSemanticOutput && trimmedData != "[DONE]" {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}
 			s.parseSSEUsageBytes(dataBytes, usage)
 		}
 
-		if !clientDisconnected {
-			if !clientOutputStarted && !lineStartsClientOutput {
-				pendingLines = append(pendingLines, line)
-				continue
-			}
-			if !clientOutputStarted && len(pendingLines) > 0 {
-				if !writePendingLines() {
-					continue
-				}
-			}
-			if _, err := fmt.Fprintln(w, line); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-			} else {
-				clientOutputStarted = true
-				flushPending = true
-				if line == "" {
-					flushPendingOutput()
-				}
+		eventLines = append(eventLines, line)
+		eventStartsClientOutput = eventStartsClientOutput || lineStartsClientOutput
+		eventStartsSemanticOutput = eventStartsSemanticOutput || lineStartsSemanticOutput
+		eventStartsFinalOutput = eventStartsFinalOutput || lineStartsFinalOutput
+		if line == "" {
+			dispatchEvent()
+			if outputDeliveryErr != nil {
+				break
 			}
 		}
 	}
-	if err := documentScanner.Err(); err != nil {
-		if (sawDone || sawTerminalEvent) && !sawFailedEvent {
+	scanErr := documentScanner.Err()
+	if scanErr == nil && (clientOutputStarted || eventStartsClientOutput) {
+		dispatchEvent()
+	}
+	if outputDeliveryErr != nil {
+		return resultWithUsage(), outputDeliveryErr
+	}
+	if err := scanErr; err != nil {
+		if (sawDone || sawTerminalEvent) && !sawFailedEvent && len(eventLines) == 0 {
 			s.clearOpenAIProxyStreamDisconnect(account)
 			return resultWithUsage(), nil
 		}
@@ -1386,6 +1491,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		return resultWithUsage(), errors.New("stream usage incomplete: missing terminal event")
 	}
 	if (sawDone || sawTerminalEvent) && !sawFailedEvent {
+		MarkOpenAIUpstreamAttemptSucceeded(ctx)
 		s.clearOpenAIProxyStreamDisconnect(account)
 	}
 
@@ -1399,8 +1505,16 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiNonStreamingResultPassthrough, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				openAITooLargeError(c)
+				return nil
+			}); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, err
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -1434,8 +1548,6 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		usage = s.parseSSEUsageFromBody(string(body))
 	}
 
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/json"
@@ -1447,8 +1559,14 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI passthrough namespace response: %w", err)
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+			return nil
+		}
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
@@ -1509,8 +1627,6 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		body = []byte(bodyText)
 	}
 
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
 	contentType := "application/json; charset=utf-8"
 	if !ok {
 		contentType = resp.Header.Get("Content-Type")
@@ -1518,8 +1634,14 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	if writeErr := writeOpenAIFinalResponse(openAIUpstreamResponseContext(resp), c, func() error {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+			return nil
+		}
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	}); writeErr != nil {
+		return nil, writeErr
 	}
 
 	return &openaiNonStreamingResultPassthrough{

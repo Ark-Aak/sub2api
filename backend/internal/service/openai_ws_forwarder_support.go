@@ -302,6 +302,8 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 		return false
 	}
 	switch eventType {
+	case "response.image_generation_call.partial_image", "image_generation.partial_image", "image_edit.partial_image":
+		return true
 	case "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done":
 		return false
 	}
@@ -318,6 +320,103 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 	// 不能把它们当作 token event，否则当上游没有可识别的 delta 时，
 	// firstTokenMs 会被填到终止时刻，等于把"总耗时"误报为"首 token 延迟"。
 	return false
+}
+
+// OpenAIWSPayloadStartsSemanticOutput reports whether a successfully delivered
+// Responses WS frame contains user-visible model output. Error terminals and
+// lifecycle-only frames never qualify. Completed/done only qualify when their
+// payload actually carries output, which avoids committing sticky state for an
+// empty or failed turn.
+func OpenAIWSPayloadStartsSemanticOutput(payload []byte) bool {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return false
+	}
+	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+	switch eventType {
+	case "", "error", "response.created", "response.in_progress",
+		"response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		return false
+	case "response.completed", "response.done":
+		output := gjson.GetBytes(payload, "response.output")
+		if !output.Exists() {
+			output = gjson.GetBytes(payload, "output")
+		}
+		return openAIWSJSONHasSemanticContent(output)
+	case "response.output_item.added", "response.output_item.done":
+		return openAIWSJSONHasSemanticContent(gjson.GetBytes(payload, "item"))
+	case "response.image_generation_call.partial_image", "image_generation.partial_image", "image_edit.partial_image":
+		for _, path := range []string{"partial_image_b64", "b64_json", "image_base64", "url"} {
+			if openAIWSJSONHasSemanticContent(gjson.GetBytes(payload, path)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if strings.Contains(eventType, ".delta") {
+		for _, path := range []string{"delta", "text", "arguments", "transcript", "audio", "part", "content"} {
+			if openAIWSJSONHasSemanticContent(gjson.GetBytes(payload, path)) {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(eventType, "response.output_text") || strings.HasPrefix(eventType, "response.output") {
+		for _, path := range []string{"text", "delta", "arguments", "result", "item", "part", "content", "response.output"} {
+			if openAIWSJSONHasSemanticContent(gjson.GetBytes(payload, path)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// OpenAIWSPayloadIsFinalOutput reports terminal/error frames that must be
+// fenced against lease-loss failover even though they are not TTFT/sticky
+// semantic evidence. Callers should test semantic output first.
+func OpenAIWSPayloadIsFinalOutput(payload []byte) bool {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return false
+	}
+	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+	return eventType == "error" || isOpenAIWSTerminalEvent(eventType)
+}
+
+func openAIWSJSONHasSemanticContent(value gjson.Result) bool {
+	if !value.Exists() || value.Type == gjson.Null {
+		return false
+	}
+	if value.IsArray() {
+		for _, item := range value.Array() {
+			if openAIWSJSONHasSemanticContent(item) {
+				return true
+			}
+		}
+		return false
+	}
+	if value.IsObject() {
+		for _, path := range []string{
+			"text", "delta", "arguments", "result", "refusal", "transcript", "audio",
+			"content", "summary", "output", "item", "part", "partial_image_b64",
+			"b64_json", "image_base64", "url",
+		} {
+			if openAIWSJSONHasSemanticContent(value.Get(path)) {
+				return true
+			}
+		}
+		// A function/tool call is semantic even when its arguments are an empty
+		// object; the call name itself is model output.
+		switch strings.TrimSpace(value.Get("type").String()) {
+		case "function_call", "tool_call", "computer_call", "file_search_call", "web_search_call":
+			return strings.TrimSpace(value.Get("name").String()) != "" || value.Get("arguments").Exists()
+		default:
+			return false
+		}
+	}
+	if value.Type == gjson.String {
+		return strings.TrimSpace(value.String()) != ""
+	}
+	return value.Type == gjson.Number || value.Type == gjson.True
 }
 
 func replaceOpenAIWSMessageModel(message []byte, fromModel, toModel string) []byte {
@@ -416,9 +515,10 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 			store.BindResponseAccount(ctx, derefGroupID(groupID), responseID, accountID, s.openAIWSResponseStickyTTL()),
 		)
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     account,
-			Acquired:    true,
-			ReleaseFunc: result.ReleaseFunc,
+			Account:       account,
+			Acquired:      true,
+			ReleaseFunc:   result.ReleaseFunc,
+			UpstreamLease: result.UpstreamLease,
 		}), nil
 	}
 

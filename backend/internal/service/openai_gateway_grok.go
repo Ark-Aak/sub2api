@@ -55,9 +55,13 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	patchedBody, clientToolMapping, err := patchGrokResponsesBodyWithClientTools(body, upstreamModel)
 	if err != nil {
 		setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")
-		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
-			"type": "invalid_request_error", "message": err.Error(), "param": "tools",
-		}})
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			return renderOpenAIFinalJSON(c, http.StatusBadRequest, gin.H{"error": gin.H{
+				"type": "invalid_request_error", "message": err.Error(), "param": "tools",
+			}})
+		}); writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
 	}
 	setGrokResponsesClientToolMapping(c, clientToolMapping)
@@ -176,13 +180,17 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		s.handleGrokAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 		if invalidCompactionBlobRetried && isGrokInvalidCompactionBlobResponse(resp.StatusCode, respBody) {
 			setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 			contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 			if contentType == "" {
 				contentType = "application/json"
 			}
-			MarkResponseCommitted(c)
-			c.Data(resp.StatusCode, contentType, respBody)
+			if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+				MarkResponseCommitted(c)
+				writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+				return renderOpenAIFinalData(c, resp.StatusCode, contentType, respBody)
+			}); writeErr != nil {
+				return nil, writeErr
+			}
 			return nil, fmt.Errorf("grok invalid compaction blob after cacheless retry: %s", upstreamMsg)
 		}
 		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
@@ -1120,6 +1128,7 @@ func addOpenAIUsage(dst *OpenAIUsage, usage OpenAIUsage) {
 	dst.OutputTokens += usage.OutputTokens
 	dst.CacheCreationInputTokens += usage.CacheCreationInputTokens
 	dst.CacheReadInputTokens += usage.CacheReadInputTokens
+	dst.CacheReadInputTokensPresent = dst.CacheReadInputTokensPresent || usage.CacheReadInputTokensPresent
 	dst.ImageOutputTokens += usage.ImageOutputTokens
 }
 

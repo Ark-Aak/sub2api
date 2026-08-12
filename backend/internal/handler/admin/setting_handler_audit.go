@@ -32,6 +32,11 @@ func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.Sys
 
 func diffSettings(before *service.SystemSettings, after *service.SystemSettings, beforeAuthSourceDefaults *service.AuthSourceDefaultSettings, afterAuthSourceDefaults *service.AuthSourceDefaultSettings, req UpdateSettingsRequest) []string {
 	changed := make([]string, 0, 20)
+	if req.OpenAIAdmissionPolicySettings != nil {
+		// This versioned policy is stored outside SystemSettings, so successful
+		// request presence is the audit boundary without logging policy contents.
+		changed = append(changed, "openai_admission_policy_settings")
+	}
 	if before.RegistrationEnabled != after.RegistrationEnabled {
 		changed = append(changed, "registration_enabled")
 	}

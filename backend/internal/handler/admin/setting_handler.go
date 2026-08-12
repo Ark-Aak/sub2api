@@ -390,6 +390,11 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	} else if fastPolicy != nil {
 		payload.OpenAIFastPolicySettings = openaiFastPolicySettingsToDTO(fastPolicy)
 	}
+	if admissionPolicy, err := h.settingService.GetOpenAIAdmissionPolicySettings(c.Request.Context()); err != nil {
+		slog.Error("openai_admission_policy_settings_get_failed", "error", err)
+	} else {
+		payload.OpenAIAdmissionPolicySettings = openaiAdmissionPolicySettingsToDTO(admissionPolicy)
+	}
 
 	// Default platform quotas（JSON map）
 	if platformQuotas, err := h.settingService.GetDefaultPlatformQuotas(c.Request.Context()); err != nil {
@@ -433,6 +438,40 @@ func openaiFastPolicySettingsFromDTO(s *dto.OpenAIFastPolicySettings) *service.O
 		rules[i].ServiceTier = tier
 	}
 	return &service.OpenAIFastPolicySettings{Rules: rules}
+}
+
+func openaiAdmissionPolicySettingsToDTO(s *service.OpenAIAdmissionPolicySettings) *dto.OpenAIAdmissionPolicySettings {
+	if s == nil {
+		return nil
+	}
+	return &dto.OpenAIAdmissionPolicySettings{
+		Version:         s.Version,
+		Mode:            s.Mode,
+		Admission:       dto.OpenAIAdmissionSettings(s.Admission),
+		Lease:           dto.OpenAIAdmissionLeaseSettings(s.Lease),
+		Sticky:          dto.OpenAIAdmissionStickySettings(s.Sticky),
+		Rollout:         dto.OpenAIAdmissionRolloutSettings(s.Rollout),
+		CacheProtection: dto.OpenAIAdmissionCacheProtectionSettings(s.CacheProtection),
+		Migration:       dto.OpenAIAdmissionMigrationSettings(s.Migration),
+		AutoRollback:    dto.OpenAIAdmissionAutoRollbackSettings(s.AutoRollback),
+	}
+}
+
+func openaiAdmissionPolicySettingsFromDTO(s *dto.OpenAIAdmissionPolicySettings) *service.OpenAIAdmissionPolicySettings {
+	if s == nil {
+		return nil
+	}
+	return &service.OpenAIAdmissionPolicySettings{
+		Version:         s.Version,
+		Mode:            s.Mode,
+		Admission:       service.OpenAIAdmissionSettings(s.Admission),
+		Lease:           service.OpenAIAdmissionLeaseSettings(s.Lease),
+		Sticky:          service.OpenAIAdmissionStickySettings(s.Sticky),
+		Rollout:         service.OpenAIAdmissionRolloutSettings(s.Rollout),
+		CacheProtection: service.OpenAIAdmissionCacheProtectionSettings(s.CacheProtection),
+		Migration:       service.OpenAIAdmissionMigrationSettings(s.Migration),
+		AutoRollback:    service.OpenAIAdmissionAutoRollbackSettings(s.AutoRollback),
+	}
 }
 
 func loginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) []dto.LoginAgreementDocument {

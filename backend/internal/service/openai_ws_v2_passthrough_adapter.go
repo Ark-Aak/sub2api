@@ -249,9 +249,28 @@ func openAIWSPassthroughRequestModelFromSessionFrame(payload []byte) string {
 }
 
 const openaiWSV2PassthroughModeFields = "ws_mode=passthrough ws_router=v2"
+const openAIWSPassthroughCapacityLeaseLostReason = "websocket capacity lease lost; please reconnect"
+const openAIWSPassthroughIngressLeaseLostReason = "websocket ingress capacity lease lost; please reconnect"
 
 var errOpenAIWSPassthroughFirstOutputTimeout = errors.New("openai websocket passthrough first output timeout")
 var errOpenAIWSPassthroughActiveTurnTimeout = errors.New("openai websocket passthrough active turn read timeout")
+
+func isOpenAIWSPassthroughCapacityLeaseLoss(err error) bool {
+	return errors.Is(err, ErrOpenAIWSIngressLeaseLost) ||
+		IsOpenAIAdmissionCapacityLoss(err)
+}
+
+func openAIWSPassthroughCancellationClose(activeAdmission bool, cause error) (coderws.StatusCode, string) {
+	status := coderws.StatusGoingAway
+	reason := "websocket request canceled"
+	if activeAdmission && isOpenAIWSPassthroughCapacityLeaseLoss(cause) {
+		return coderws.StatusTryAgainLater, openAIWSPassthroughCapacityLeaseLostReason
+	}
+	if !activeAdmission && errors.Is(cause, ErrOpenAIWSIngressLeaseLost) {
+		return coderws.StatusTryAgainLater, openAIWSPassthroughIngressLeaseLostReason
+	}
+	return status, reason
+}
 
 type openAIWSPassthroughDeadlinePhase uint8
 
@@ -299,6 +318,336 @@ type openAIWSPassthroughFirstOutputDeadlineState struct {
 type openAIWSPassthroughTurnLifecycle struct {
 	mu       sync.Mutex
 	inFlight bool
+}
+
+type openAIWSPassthroughActiveTurn struct {
+	number           int
+	attempt          OpenAIWSTurnAttempt
+	startedAt        time.Time
+	writeStartedAt   time.Time
+	sentAt           time.Time
+	semantic         bool
+	stopAttemptWatch func() bool
+}
+
+type openAIWSPassthroughTurnCoordinator struct {
+	mu          sync.Mutex
+	hooks       *OpenAIWSIngressHooks
+	cancelRelay context.CancelCauseFunc
+	current     *openAIWSPassthroughActiveTurn
+	completed   atomic.Int32
+	// Retain the last begun turn's effective mode after completion so a late
+	// duplicate terminal or inter-turn EOF cannot silently switch semantics.
+	activeAdmission atomic.Bool
+}
+
+func newOpenAIWSPassthroughTurnCoordinator(
+	hooks *OpenAIWSIngressHooks,
+	cancelRelay context.CancelCauseFunc,
+) *openAIWSPassthroughTurnCoordinator {
+	return &openAIWSPassthroughTurnCoordinator{
+		hooks:       hooks,
+		cancelRelay: cancelRelay,
+	}
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) begin(turn int, payload []byte, originalModel string) error {
+	if c == nil {
+		return errors.New("passthrough turn coordinator is nil")
+	}
+	c.mu.Lock()
+	if c.current != nil {
+		c.mu.Unlock()
+		return errors.New("passthrough turn is already active")
+	}
+	c.mu.Unlock()
+
+	if c.hooks != nil && c.hooks.BeforeTurn != nil {
+		if err := c.hooks.BeforeTurn(turn); err != nil {
+			return err
+		}
+	}
+	var attempt OpenAIWSTurnAttempt
+	if c.hooks != nil && c.hooks.BeginTurn != nil {
+		var err error
+		attempt, err = c.hooks.BeginTurn(turn, payload, originalModel)
+		if err != nil {
+			return err
+		}
+	}
+	active := &openAIWSPassthroughActiveTurn{
+		number:    turn,
+		attempt:   attempt,
+		startedAt: time.Now(),
+	}
+	c.mu.Lock()
+	if c.current != nil {
+		c.mu.Unlock()
+		if attempt != nil {
+			attempt.Abandon(errors.New("passthrough turn admission raced with another turn"))
+		}
+		return errors.New("passthrough turn admission raced with another turn")
+	}
+	c.current = active
+	activeAdmission := false
+	if attempt != nil {
+		if policy, pinned := openAIAdmissionPolicyFromContext(attempt.Context()); pinned {
+			activeAdmission = policy.Mode == OpenAIAdmissionPolicyModeActive
+		}
+	}
+	c.activeAdmission.Store(activeAdmission)
+	if attempt != nil && attempt.Context() != nil {
+		attemptCtx := attempt.Context()
+		active.stopAttemptWatch = context.AfterFunc(attemptCtx, func() {
+			cause := context.Cause(attemptCtx)
+			if cause == nil {
+				cause = attemptCtx.Err()
+			}
+			c.mu.Lock()
+			shouldCancel := c.current == active && !active.semantic
+			c.mu.Unlock()
+			if shouldCancel && c.cancelRelay != nil {
+				c.cancelRelay(cause)
+			}
+		})
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) nextTurnNumber() int {
+	if c == nil {
+		return 1
+	}
+	return int(c.completed.Load()) + 1
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) completedTurns() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.completed.Load())
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) admissionActive() bool {
+	return c != nil && c.activeAdmission.Load()
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) preserveLegacyRelaySemantics() bool {
+	return !c.admissionActive()
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) markSent(sentAt time.Time) {
+	if c == nil || sentAt.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	if c.current != nil {
+		c.current.sentAt = sentAt
+	}
+	c.mu.Unlock()
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) markWriteStarted(startedAt time.Time) {
+	if c == nil || startedAt.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	if c.current != nil {
+		c.current.writeStartedAt = startedAt
+	}
+	c.mu.Unlock()
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) upstreamWriteContext() context.Context {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current == nil || c.current.attempt == nil {
+		return nil
+	}
+	return c.current.attempt.Context()
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) semanticDelivered(deliveredAt time.Time) {
+	if c == nil {
+		return
+	}
+	if deliveredAt.IsZero() {
+		deliveredAt = time.Now()
+	}
+	c.mu.Lock()
+	active := c.current
+	if active == nil || active.semantic {
+		c.mu.Unlock()
+		return
+	}
+	active.semantic = true
+	startedAt := active.sentAt
+	if startedAt.IsZero() {
+		startedAt = active.writeStartedAt
+	}
+	if startedAt.IsZero() {
+		startedAt = active.startedAt
+	}
+	attempt := active.attempt
+	c.mu.Unlock()
+	ttft := deliveredAt.Sub(startedAt)
+	if ttft < 0 {
+		ttft = 0
+	}
+	if attempt != nil {
+		attempt.SemanticDelivered(ttft)
+	}
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) beginSemanticDelivery(deliveredAt time.Time) (func(bool), bool) {
+	if c == nil {
+		return func(bool) {}, true
+	}
+	if deliveredAt.IsZero() {
+		deliveredAt = time.Now()
+	}
+	c.mu.Lock()
+	active := c.current
+	if active == nil || active.attempt == nil {
+		c.mu.Unlock()
+		return func(bool) {}, true
+	}
+	startedAt := active.sentAt
+	if startedAt.IsZero() {
+		startedAt = active.writeStartedAt
+	}
+	if startedAt.IsZero() {
+		startedAt = active.startedAt
+	}
+	attemptCtx := active.attempt.Context()
+	c.mu.Unlock()
+	ttft := deliveredAt.Sub(startedAt)
+	if ttft < 0 {
+		ttft = 0
+	}
+	return TryBeginOpenAIFirstSemanticOutputDelivery(attemptCtx, ttft)
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) beginFinalDelivery() (func(bool), bool) {
+	if c == nil {
+		return func(bool) {}, true
+	}
+	c.mu.Lock()
+	active := c.current
+	if active == nil || active.attempt == nil {
+		c.mu.Unlock()
+		return func(bool) {}, true
+	}
+	attemptCtx := active.attempt.Context()
+	c.mu.Unlock()
+	return TryBeginOpenAIFinalOutputDelivery(attemptCtx)
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) hasCurrent() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current != nil
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) currentSemantic() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current != nil && c.current.semantic
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) finishTerminal(result *OpenAIForwardResult) (int, bool) {
+	return c.finishCurrent(result, nil, false, true)
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) finishLegacyTerminal(result *OpenAIForwardResult) (int, bool) {
+	if turn, finished := c.finishTerminal(result); finished {
+		return turn, true
+	}
+	if c == nil {
+		return 0, false
+	}
+	turn := int(c.completed.Add(1))
+	if c.hooks != nil && c.hooks.AfterTurn != nil {
+		c.hooks.AfterTurn(turn, result, nil)
+	}
+	return turn, true
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) finishFailure(turnErr error) (int, bool) {
+	return c.finishCurrent(nil, turnErr, false, false)
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) abandon(cause error) (int, bool) {
+	return c.finishCurrent(nil, cause, true, false)
+}
+
+func (c *openAIWSPassthroughTurnCoordinator) finishCurrent(
+	result *OpenAIForwardResult,
+	turnErr error,
+	abandon bool,
+	completed bool,
+) (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	active := c.current
+	if active == nil {
+		c.mu.Unlock()
+		return 0, false
+	}
+	c.current = nil
+	if completed {
+		c.completed.Add(1)
+	}
+	stopAttemptWatch := active.stopAttemptWatch
+	active.stopAttemptWatch = nil
+	c.mu.Unlock()
+	if stopAttemptWatch != nil {
+		_ = stopAttemptWatch()
+	}
+	if active.attempt != nil {
+		if abandon {
+			active.attempt.Abandon(turnErr)
+		} else {
+			active.attempt.Finish(result, turnErr)
+		}
+	}
+	if c.hooks != nil && c.hooks.AfterTurn != nil {
+		c.hooks.AfterTurn(active.number, result, turnErr)
+	}
+	return active.number, true
+}
+
+func mergeOpenAIWSPassthroughContexts(primary, secondary context.Context) (context.Context, func()) {
+	if primary == nil {
+		primary = context.Background()
+	}
+	if secondary == nil || secondary == primary {
+		return primary, func() {}
+	}
+	merged, cancel := context.WithCancelCause(primary)
+	stop := context.AfterFunc(secondary, func() {
+		cause := context.Cause(secondary)
+		if cause == nil {
+			cause = secondary.Err()
+		}
+		cancel(cause)
+	})
+	return merged, func() {
+		_ = stop()
+		cancel(nil)
+	}
 }
 
 func newOpenAIWSPassthroughTurnLifecycle(inFlight bool) *openAIWSPassthroughTurnLifecycle {
@@ -564,16 +913,7 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) notifyDeadlineChanged() {
 }
 
 func openAIWSPassthroughStartsSemanticOutput(payload []byte) bool {
-	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-	switch eventType {
-	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-		return true
-	case "", "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done":
-		return false
-	}
-	return strings.Contains(eventType, ".delta") ||
-		strings.HasPrefix(eventType, "response.output_text") ||
-		strings.HasPrefix(eventType, "response.output")
+	return OpenAIWSPayloadStartsSemanticOutput(payload)
 }
 
 func openAIWSPassthroughIsTerminalOutput(payload []byte) bool {
@@ -661,7 +1001,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	firstClientMessage []byte,
 	hooks *OpenAIWSIngressHooks,
 	wsDecision OpenAIWSProtocolDecision,
-) error {
+) (returnErr error) {
 	if s == nil {
 		return errors.New("service is nil")
 	}
@@ -768,6 +1108,38 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）和 OnTurnComplete / final result（runUpstreamToClient
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
+	relayCtx, cancelRelay := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer cancelRelay(nil)
+	turnCoordinator := newOpenAIWSPassthroughTurnCoordinator(hooks, cancelRelay)
+	defer func() {
+		if !turnCoordinator.hasCurrent() {
+			return
+		}
+		cause := returnErr
+		if cause == nil {
+			cause = context.Canceled
+		}
+		turnCoordinator.abandon(cause)
+	}()
+	stopControlWatch := context.AfterFunc(ctx, func() {
+		cause := context.Cause(ctx)
+		if cause == nil {
+			cause = ctx.Err()
+		}
+		clientLifecycleEnded := hooks != nil && hooks.ClientLifecycleContext != nil && hooks.ClientLifecycleContext.Err() != nil
+		if !turnCoordinator.admissionActive() || errors.Is(cause, ErrOpenAIWSIngressLeaseLost) || !clientLifecycleEnded {
+			cancelRelay(cause)
+		}
+	})
+	defer func() { _ = stopControlWatch() }()
+	if err := turnCoordinator.begin(1, firstClientMessage, initialRequestModel); err != nil {
+		return err
+	}
+	firstTurnOperationCtx, stopFirstTurnOperation := mergeOpenAIWSPassthroughContexts(
+		relayCtx,
+		turnCoordinator.upstreamWriteContext(),
+	)
+	defer stopFirstTurnOperation()
 	promptCacheKey := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String())
 
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
@@ -802,7 +1174,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		turnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
 	}
 	headers, _, buildHdrErr := s.buildOpenAIWSHeaders(
-		ctx,
+		firstTurnOperationCtx,
 		c,
 		account,
 		token,
@@ -832,11 +1204,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	statusCode := 0
 	var handshakeHeaders http.Header
 	for {
-		headers, err = s.refreshOpenAIAgentIdentityHeaders(ctx, account, headers)
+		headers, err = s.refreshOpenAIAgentIdentityHeaders(firstTurnOperationCtx, account, headers)
 		if err != nil {
 			return fmt.Errorf("refresh ws authentication headers: %w", err)
 		}
-		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
+		dialCtx, cancelDial := context.WithTimeout(firstTurnOperationCtx, s.openAIWSDialTimeout())
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		cancelDial()
 		if err == nil {
@@ -848,9 +1220,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			responseBody = handshakeErr.Body
 		}
 		dialErr := &openAIWSDialError{StatusCode: statusCode, ResponseHeaders: cloneHeader(handshakeHeaders), ResponseBody: responseBody, Err: err}
-		if s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
+		if s.isAgentIdentityAccount(firstTurnOperationCtx, account) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
 			agentTaskRecoveryTried = true
-			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
+			if recoveryErr := s.recoverAgentIdentityTask(firstTurnOperationCtx, account, account.GetCredential("task_id")); recoveryErr != nil {
 				return fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 			}
 			continue
@@ -861,15 +1233,19 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
+		s.handleOpenAIWSDialTransientFailure(firstTurnOperationCtx, account, capturedSessionModel, dialErr)
 		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()))
-			return &UpstreamFailoverError{
+			s.persistOpenAIWSRateLimitSignal(firstTurnOperationCtx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()))
+			failoverErr := &UpstreamFailoverError{
 				StatusCode:      http.StatusTooManyRequests,
 				ResponseHeaders: cloneHeader(handshakeHeaders),
 			}
+			turnCoordinator.finishFailure(failoverErr)
+			return failoverErr
 		}
-		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
+		mappedErr := s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
+		turnCoordinator.finishFailure(mappedErr)
+		return mappedErr
 	}
 	defer func() {
 		_ = upstreamConn.Close()
@@ -914,7 +1290,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 
-	completedTurns := atomic.Int32{}
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	clientFrameConn := &openAIWSClientFrameConn{
 		conn:                 clientConn,
@@ -968,10 +1343,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}
 			}
-			turnNo := int(completedTurns.Load()) + 1
-			if turnNo < 2 {
-				turnNo = 2
-			}
+			turnNo := turnCoordinator.nextTurnNumber()
 			requestModelForThisFrame := ""
 			if isResponseCreate {
 				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
@@ -1036,6 +1408,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				if err := turnCoordinator.begin(turnNo, out, requestModelForThisFrame); err != nil {
+					return payload, nil, err
+				}
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				acceptedTurn = true
 			}
@@ -1056,16 +1431,23 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 	upstreamFirstMessageSent := false
-	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
+	firstMessageSentAt := time.Time{}
+	turnCoordinator.markWriteStarted(time.Now())
+	firstWriteCtx, cancelFirstWrite := context.WithTimeout(firstTurnOperationCtx, s.openAIWSWriteTimeout())
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
-		return wrapOpenAIWSIngressTurnError(
+		turnErr := wrapOpenAIWSIngressTurnError(
 			"write_upstream",
 			fmt.Errorf("write first upstream websocket request: %w", firstWriteErr),
 			false,
 		)
+		turnCoordinator.finishFailure(turnErr)
+		return turnErr
 	}
+	firstMessageSentAt = time.Now()
+	turnCoordinator.markSent(firstMessageSentAt)
+	stopFirstTurnOperation()
 	upstreamFirstMessageSent = true
 
 	readNextClientFrame := func(readCtx context.Context, conn openaiwsv2.FrameConn) (coderws.MessageType, []byte, error) {
@@ -1083,8 +1465,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 	}
 
+	var finishOutputDelivery func(bool)
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
-		Ctx:                ctx,
+		Ctx:                relayCtx,
 		ClientConn:         policyClientConn,
 		UpstreamConn:       relayUpstreamFrameConn,
 		FirstClientMessage: firstClientMessage,
@@ -1093,11 +1476,30 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// Passthrough idle is enforced only after a completed turn by
 			// clientFrameConn. The relay-wide activity watchdog would also
 			// terminate a healthy active upstream turn.
-			IdleTimeout:                     0,
+			IdleTimeout: 0,
+			ResolveUpstreamDrainTimeout: func() time.Duration {
+				return s.openAIWSUpstreamDrainTimeout(turnCoordinator.upstreamWriteContext())
+			},
+			PreserveLegacySemantics:         turnCoordinator.preserveLegacyRelaySemantics,
 			FirstMessageType:                coderws.MessageText,
 			FirstMessageSent:                upstreamFirstMessageSent,
+			FirstMessageSentAt:              firstMessageSentAt,
 			StartClientAfterFirstDownstream: true,
 			ReadClientFrame:                 readNextClientFrame,
+			UpstreamWriteContext: func(msgType coderws.MessageType, payload []byte) context.Context {
+				if msgType != coderws.MessageText || strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "response.create" {
+					return nil
+				}
+				turnCoordinator.markWriteStarted(time.Now())
+				return turnCoordinator.upstreamWriteContext()
+			},
+			AfterWriteUpstream: func(msgType coderws.MessageType, payload []byte, sentAt time.Time, writeErr error) {
+				if writeErr != nil || msgType != coderws.MessageText || strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "response.create" {
+					return
+				}
+				turnCoordinator.markSent(sentAt)
+			},
+			IsSemanticOutput: OpenAIWSPayloadStartsSemanticOutput,
 			OnUsageParseFailure: func(eventType string, usageRaw string) {
 				logOpenAIWSV2Passthrough(
 					"usage_parse_failed event_type=%s usage_raw=%s",
@@ -1106,16 +1508,24 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				)
 			},
 			OnTurnComplete: func(turn openaiwsv2.RelayTurnResult) {
-				turnNo := int(completedTurns.Add(1))
+				legacySemantics := turnCoordinator.preserveLegacyRelaySemantics()
+				if turn.TerminalWriteAttempted {
+					// BeforeClientWrite holds the terminal lifecycle gate. Semantic
+					// delivery is resolved by AfterClientWrite first; keep the gate
+					// held until coordinator.finishTerminal clears the old turn so a
+					// prequeued response.create cannot race into coordinator.begin.
+					defer turnLifecycle.finishTerminalWrite(turn.TerminalDelivered, clientFrameConn.markTurnCompleted)
+				}
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
 				turnResult := &OpenAIForwardResult{
 					RequestID: turn.RequestID,
 					Usage: OpenAIUsage{
-						InputTokens:              turn.Usage.InputTokens,
-						OutputTokens:             turn.Usage.OutputTokens,
-						CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
-						CacheReadInputTokens:     turn.Usage.CacheReadInputTokens,
-						ImageOutputTokens:        turn.Usage.ImageOutputTokens,
+						InputTokens:                 turn.Usage.InputTokens,
+						OutputTokens:                turn.Usage.OutputTokens,
+						CacheCreationInputTokens:    turn.Usage.CacheCreationInputTokens,
+						CacheReadInputTokens:        turn.Usage.CacheReadInputTokens,
+						CacheReadInputTokensPresent: turn.Usage.CacheReadInputTokensPresent,
+						ImageOutputTokens:           turn.Usage.ImageOutputTokens,
 					},
 					Model:                         turnRequestModel,
 					UpstreamModel:                 openAIWSDifferentModel(turnRequestModel, turnUpstreamModel),
@@ -1130,8 +1540,20 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					Duration:                      turn.Duration,
 					FirstTokenMs:                  turn.FirstTokenMs,
 				}
+				if !legacySemantics && turn.TerminalDelivered && turn.TerminalSemantic {
+					turnCoordinator.semanticDelivered(time.Now())
+				}
+				turnNo, finished := 0, false
+				if legacySemantics {
+					turnNo, finished = turnCoordinator.finishLegacyTerminal(turnResult)
+				} else {
+					turnNo, finished = turnCoordinator.finishTerminal(turnResult)
+				}
+				if !finished {
+					return
+				}
 				logOpenAIWSV2Passthrough(
-					"relay_turn_completed account_id=%d turn=%d request_id=%s terminal_event=%s turn_requested_model=%s turn_upstream_model=%s duration_ms=%d first_token_ms=%d input_tokens=%d output_tokens=%d cache_read_tokens=%d",
+					"relay_turn_completed account_id=%d turn=%d request_id=%s terminal_event=%s turn_requested_model=%s turn_upstream_model=%s duration_ms=%d first_token_ms=%d input_tokens=%d output_tokens=%d cache_read_tokens=%d terminal_delivered=%v downstream_dropped=%v terminal_write_error=%s",
 					account.ID,
 					turnNo,
 					truncateOpenAIWSLogValue(turnResult.RequestID, openAIWSIDValueMaxLen),
@@ -1143,10 +1565,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					turnResult.Usage.InputTokens,
 					turnResult.Usage.OutputTokens,
 					turnResult.Usage.CacheReadInputTokens,
+					turn.TerminalDelivered,
+					turn.DownstreamDropped,
+					truncateOpenAIWSLogValue(relayErrorText(turn.TerminalWriteError), openAIWSLogValueMaxLen),
 				)
-				if hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turnNo, turnResult, nil)
-				}
 			},
 			BeforeClientWrite: func(msgType coderws.MessageType, payload []byte) {
 				if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
@@ -1154,15 +1576,34 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			},
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
-				if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
+				legacySemantics := turnCoordinator.preserveLegacyRelaySemantics()
+				if finishOutputDelivery != nil {
+					finishOutputDelivery(writeErr == nil)
+					finishOutputDelivery = nil
+				}
+				if writeErr == nil && msgType == coderws.MessageText && OpenAIWSPayloadStartsSemanticOutput(payload) {
+					turnCoordinator.semanticDelivered(time.Now())
+				}
+				if legacySemantics && msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
 					turnLifecycle.finishTerminalWrite(writeErr == nil, clientFrameConn.markTurnCompleted)
 				}
 			},
 			BeforeRelayCancel: func(exit openaiwsv2.RelayExit) {
+				cause := context.Cause(relayCtx)
+				activeAdmission := turnCoordinator.admissionActive()
+				if cause == nil && activeAdmission && isOpenAIWSPassthroughCapacityLeaseLoss(exit.Err) {
+					cause = exit.Err
+				}
+				if cause != nil {
+					status, reason := openAIWSPassthroughCancellationClose(activeAdmission, cause)
+					_ = clientConn.Close(status, reason)
+					_ = clientConn.CloseNow()
+					return
+				}
 				if context.Cause(ctx) != nil {
 					return
 				}
-				status, reason, ok := openAIWSPassthroughRelayClientClose(exit, int(completedTurns.Load()))
+				status, reason, ok := openAIWSPassthroughRelayClientClose(exit, turnCoordinator.completedTurns())
 				if !ok {
 					return
 				}
@@ -1201,6 +1642,24 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					ResponseHeaders: cloneHeader(handshakeHeaders),
 				}
 			},
+			BeforeActualClientWrite: func(msgType coderws.MessageType, payload []byte) error {
+				if !turnCoordinator.admissionActive() || msgType != coderws.MessageText {
+					return nil
+				}
+				var allowed bool
+				if OpenAIWSPayloadStartsSemanticOutput(payload) {
+					finishOutputDelivery, allowed = turnCoordinator.beginSemanticDelivery(time.Now())
+				} else if OpenAIWSPayloadIsFinalOutput(payload) {
+					finishOutputDelivery, allowed = turnCoordinator.beginFinalDelivery()
+				} else {
+					return nil
+				}
+				if allowed {
+					return nil
+				}
+				finishOutputDelivery = nil
+				return openAIFirstSemanticOutputDeliveryRejectedError(turnCoordinator.upstreamWriteContext())
+			},
 			OnTrace: func(event openaiwsv2.RelayTraceEvent) {
 				logOpenAIWSV2Passthrough(
 					"relay_trace account_id=%d stage=%s direction=%s msg_type=%s bytes=%d graceful=%v wrote_downstream=%v err=%s",
@@ -1216,13 +1675,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 		},
 	})
-	if cause := context.Cause(ctx); cause != nil {
-		status := coderws.StatusGoingAway
-		reason := "websocket request canceled"
-		if errors.Is(cause, ErrOpenAIWSIngressLeaseLost) {
-			status = coderws.StatusTryAgainLater
-			reason = "websocket ingress capacity lease lost; please reconnect"
-		}
+	if cause := context.Cause(relayCtx); cause != nil {
+		activeAdmission := turnCoordinator.admissionActive()
+		turnCoordinator.abandon(cause)
+		status, reason := openAIWSPassthroughCancellationClose(activeAdmission, cause)
 		_ = clientConn.Close(status, reason)
 		_ = clientConn.CloseNow()
 		return NewOpenAIWSClientCloseError(status, reason, cause)
@@ -1232,11 +1688,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	result := &OpenAIForwardResult{
 		RequestID: relayResult.RequestID,
 		Usage: OpenAIUsage{
-			InputTokens:              relayResult.Usage.InputTokens,
-			OutputTokens:             relayResult.Usage.OutputTokens,
-			CacheCreationInputTokens: relayResult.Usage.CacheCreationInputTokens,
-			CacheReadInputTokens:     relayResult.Usage.CacheReadInputTokens,
-			ImageOutputTokens:        relayResult.Usage.ImageOutputTokens,
+			InputTokens:                 relayResult.Usage.InputTokens,
+			OutputTokens:                relayResult.Usage.OutputTokens,
+			CacheCreationInputTokens:    relayResult.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:        relayResult.Usage.CacheReadInputTokens,
+			CacheReadInputTokensPresent: relayResult.Usage.CacheReadInputTokensPresent,
+			ImageOutputTokens:           relayResult.Usage.ImageOutputTokens,
 		},
 		Model:                         resultRequestModel,
 		UpstreamModel:                 openAIWSDifferentModel(resultRequestModel, resultUpstreamModel),
@@ -1252,7 +1709,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		FirstTokenMs:                  relayResult.FirstTokenMs,
 	}
 
-	turnCount := int(completedTurns.Load())
+	legacySemantics := turnCoordinator.preserveLegacyRelaySemantics()
+	if relayExit == nil && legacySemantics && turnCoordinator.hasCurrent() {
+		turnCoordinator.finishLegacyTerminal(result)
+	}
+	turnCount := turnCoordinator.completedTurns()
 	if relayExit == nil {
 		logOpenAIWSV2Passthrough(
 			"relay_completed account_id=%d request_id=%s terminal_event=%s duration_ms=%d c2u_frames=%d u2c_frames=%d dropped_frames=%d turns=%d",
@@ -1265,9 +1726,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			relayResult.DroppedDownstreamFrames,
 			turnCount,
 		)
-		// 正常路径按 terminal 事件逐 turn 已回调；仅在零 turn 场景兜底回调一次。
-		if turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
-			hooks.AfterTurn(1, result, nil)
+		if !legacySemantics && turnCoordinator.hasCurrent() {
+			incompleteErr := wrapOpenAIWSIngressTurnError(
+				"upstream_incomplete",
+				errors.New("passthrough relay exited without a terminal event"),
+				relayResult.UpstreamToClientFrames > 0,
+			)
+			turnCoordinator.abandon(incompleteErr)
+			return incompleteErr
 		}
 		return nil
 	}
@@ -1285,6 +1751,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	)
 
 	relayErr := relayExit.Err
+	if turnCoordinator.admissionActive() && isOpenAIWSPassthroughCapacityLeaseLoss(relayErr) {
+		relayErr = NewOpenAIWSClientCloseError(
+			coderws.StatusTryAgainLater,
+			openAIWSPassthroughCapacityLeaseLostReason,
+			relayErr,
+		)
+	}
 	var firstOutputTimeoutErr *openAIWSPassthroughFirstOutputTimeoutError
 	if errors.As(relayErr, &firstOutputTimeoutErr) {
 		deadline := firstOutputTimeoutErr.deadline
@@ -1332,10 +1805,32 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if hooks != nil && hooks.AfterTurn != nil {
-		hooks.AfterTurn(turnCount+1, nil, turnErr)
+	if turnCoordinator.hasCurrent() {
+		if openAIWSPassthroughShouldAbandonTurn(relayExit, turnErr) {
+			turnCoordinator.abandon(turnErr)
+		} else {
+			turnCoordinator.finishFailure(turnErr)
+		}
 	}
 	return turnErr
+}
+
+func openAIWSPassthroughShouldAbandonTurn(exit *openaiwsv2.RelayExit, turnErr error) bool {
+	if exit == nil {
+		return true
+	}
+	if isOpenAIWSPassthroughCapacityLeaseLoss(turnErr) {
+		return true
+	}
+	switch strings.TrimSpace(exit.Stage) {
+	case "read_client", "write_client", "client_disconnected_before_terminal", "drain_timeout", "idle_timeout":
+		return true
+	}
+	var closeErr *OpenAIWSClientCloseError
+	if errors.As(turnErr, &closeErr) {
+		return closeErr.StatusCode() == coderws.StatusNormalClosure || closeErr.StatusCode() == coderws.StatusPolicyViolation
+	}
+	return false
 }
 
 func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTurns int) (coderws.StatusCode, string, bool) {

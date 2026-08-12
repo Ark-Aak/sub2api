@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -386,6 +387,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	clientDisconnected := false
+	var outputGateErr error
 	flushBatchSize := s.openAIWSEventFlushBatchSize()
 	flushInterval := s.openAIWSEventFlushInterval()
 	pendingFlushEvents := 0
@@ -403,46 +405,73 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		pendingFlushEvents = 0
 		lastFlushAt = time.Now()
 	}
-	emitStreamMessage := func(message []byte, forceFlush bool) {
+	emitStreamMessage := func(message []byte, forceFlush bool, reason string, semanticOutput bool, finalOutput bool) {
 		if clientDisconnected {
 			return
 		}
-		frame := make([]byte, 0, len(message)+8)
-		frame = append(frame, "data: "...)
-		frame = append(frame, message...)
-		frame = append(frame, '\n', '\n')
-		_, wErr := c.Writer.Write(frame)
-		if wErr == nil {
-			wroteDownstream = true
-			pendingFlushEvents++
-			flushStreamWriter(forceFlush)
-			return
-		}
-		clientDisconnected = true
-		logger.LegacyPrintf("service.openai_gateway", "[OpenAI WS Mode] client disconnected, continue draining upstream: account=%d", account.ID)
-	}
-	flushBufferedStreamEvents := func(reason string) {
-		if len(bufferedStreamEvents) == 0 {
-			return
-		}
-		flushed := len(bufferedStreamEvents)
+		bufferedCount := len(bufferedStreamEvents)
+		frameSize := len(message) + 8
 		for _, buffered := range bufferedStreamEvents {
-			emitStreamMessage(buffered, false)
+			frameSize += len(buffered) + 8
 		}
+		frame := make([]byte, 0, frameSize)
+		appendFrame := func(payload []byte) {
+			frame = append(frame, "data: "...)
+			frame = append(frame, payload...)
+			frame = append(frame, '\n', '\n')
+		}
+		for _, buffered := range bufferedStreamEvents {
+			appendFrame(buffered)
+		}
+		appendFrame(message)
 		bufferedStreamEvents = bufferedStreamEvents[:0]
-		flushStreamWriter(true)
-		flushedBufferedEventCount += flushed
-		if debugEnabled {
+
+		write := func() error {
+			n, writeErr := c.Writer.Write(frame)
+			if n > 0 {
+				wroteDownstream = true
+			}
+			if writeErr == nil && n < len(frame) {
+				writeErr = io.ErrShortWrite
+			}
+			if writeErr != nil {
+				return writeErr
+			}
+			pendingFlushEvents += bufferedCount + 1
+			flushStreamWriter(forceFlush)
+			return nil
+		}
+		var writeErr error
+		switch {
+		case semanticOutput:
+			writeErr = writeOpenAISemanticObservedGinOutput(ctx, c, time.Since(startTime), write)
+		case finalOutput:
+			writeErr = writeOpenAIFinalObservedGinOutput(ctx, c, write)
+		default:
+			writeErr = write()
+		}
+		if bufferedCount > 0 {
+			flushedBufferedEventCount += bufferedCount
+		}
+		if debugEnabled && bufferedCount > 0 {
 			logOpenAIWSModeDebug(
 				"buffer_flush account_id=%d conn_id=%s reason=%s flushed=%d total_flushed=%d client_disconnected=%v",
 				account.ID,
 				connID,
 				truncateOpenAIWSLogValue(reason, openAIWSLogValueMaxLen),
-				flushed,
+				bufferedCount,
 				flushedBufferedEventCount,
 				clientDisconnected,
 			)
 		}
+		if writeErr == nil {
+			return
+		}
+		if (IsOpenAIAdmissionCapacityLoss(writeErr) || errors.Is(writeErr, ErrOpenAIFirstSemanticOutputDeliveryRejected)) && outputGateErr == nil {
+			outputGateErr = writeErr
+		}
+		clientDisconnected = true
+		logger.LegacyPrintf("service.openai_gateway", "[OpenAI WS Mode] client disconnected, continue draining upstream: account=%d", account.ID)
 	}
 
 	readTimeout := s.openAIWSReadTimeout()
@@ -645,24 +674,33 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			statusCode := openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 			setOpsUpstreamError(c, statusCode, errMsg, "")
 			if reqStream && !clientDisconnected {
-				flushBufferedStreamEvents("error_event")
-				emitStreamMessage(message, true)
+				emitStreamMessage(message, true, "error_event", false, true)
+				if outputGateErr != nil {
+					return nil, outputGateErr
+				}
 			}
 			if !reqStream {
-				c.JSON(statusCode, gin.H{
-					"error": gin.H{
-						"type":    "upstream_error",
-						"message": errMsg,
-					},
-				})
+				if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+					return renderOpenAIFinalJSON(c, statusCode, gin.H{
+						"error": gin.H{
+							"type":    "upstream_error",
+							"message": errMsg,
+						},
+					})
+				}); writeErr != nil {
+					return nil, writeErr
+				}
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
 		}
 
 		if reqStream {
-			// 在首个 token 前先缓冲事件（如 response.created），
-			// 以便上游早期断连时仍可安全回退到 HTTP，不给下游发送半截流。
-			shouldBuffer := firstTokenMs == nil && !isTokenEvent && !isTerminalEvent
+			semanticOutput := OpenAIWSPayloadStartsSemanticOutput(message)
+			finalOutput := !semanticOutput && OpenAIWSPayloadIsFinalOutput(message)
+			// 在首个实际 semantic/final 输出前缓冲 lifecycle 或空 delta
+			//（如 response.created）。首批输出与触发它的 semantic/final
+			// 事件合并后只过一次 gate，lease loss 不会留下半截 lifecycle 流。
+			shouldBuffer := !wroteDownstream && !semanticOutput && !finalOutput
 			if shouldBuffer {
 				buffered := make([]byte, len(message))
 				copy(buffered, message)
@@ -680,8 +718,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 					)
 				}
 			} else {
-				flushBufferedStreamEvents(eventType)
-				emitStreamMessage(message, isTerminalEvent)
+				emitStreamMessage(message, isTerminalEvent, eventType, semanticOutput, finalOutput)
 			}
 		} else {
 			if responseField.Exists() && responseField.Type == gjson.JSON {
@@ -697,6 +734,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			cleanExit = len(pendingJSONDocuments) == 0
 			break
 		}
+	}
+	if outputGateErr != nil {
+		return nil, outputGateErr
 	}
 
 	if !reqStream {
@@ -725,7 +765,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		if writeErr := writeOpenAIFinalResponse(ctx, c, func() error {
+			return renderOpenAIFinalData(c, http.StatusOK, "application/json", finalResponse)
+		}); writeErr != nil {
+			return nil, writeErr
+		}
+		wroteDownstream = true
 	} else {
 		flushStreamWriter(true)
 	}

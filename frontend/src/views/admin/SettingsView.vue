@@ -4758,6 +4758,18 @@
                   </label>
                 </div>
               </div>
+
+              <OpenAIAdmissionPolicySettings
+                v-if="openaiAdmissionPolicyLoaded"
+                ref="openaiAdmissionPolicyEditor"
+                v-model="form.openai_admission_policy_settings"
+              />
+              <div
+                v-else
+                class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-200"
+              >
+                {{ t("admin.settings.openaiAdmissionPolicy.policyLoadUnavailable") }}
+              </div>
             </div>
           </div>
 
@@ -8167,7 +8179,11 @@ import { adminAPI } from "@/api";
 import {
   appendAuthSourceDefaultsToUpdateRequest,
   buildAuthSourceDefaultsState,
+  defaultOpenAIAdmissionPolicySettings,
+  equalOpenAIAdmissionPolicySettings,
+  getOpenAIAdmissionPolicyValidationIssue,
   normalizePlatformQuotasMap,
+  normalizeOpenAIAdmissionPolicySettings,
   sanitizePlatformQuotasMap,
   defaultWeChatConnectScopesForMode,
   deriveWeChatConnectStoredMode,
@@ -8180,6 +8196,8 @@ import type {
   UpdateSettingsRequest,
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
+  OpenAIAdmissionPolicySettings as OpenAIAdmissionPolicySettingsValue,
+  OpenAIAdmissionPolicyValidationIssue,
   OpenAIFastPolicyRule,
   WeChatConnectMode,
   WebSearchEmulationConfig,
@@ -8200,6 +8218,7 @@ import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
+import OpenAIAdmissionPolicySettings from "@/views/admin/settings/OpenAIAdmissionPolicySettings.vue";
 import { useClipboard } from "@/composables/useClipboard";
 import {
   useStepUp,
@@ -8435,6 +8454,55 @@ const openaiFastPolicyForm = reactive({
 // 标记 openai_fast_policy_settings 是否已成功从后端加载，
 // 避免后端 GET 出错或字段缺失时，保存把默认规则覆盖成空数组。
 const openaiFastPolicyLoaded = ref(false);
+// 与 fast policy 相同：只有后端明确返回字段后才允许回写，防止读取失败时
+// 用前端默认值覆盖服务器上的现有准入策略。
+const openaiAdmissionPolicyLoaded = ref(false);
+const openaiAdmissionPolicyEditor = ref<{
+  validateAndCommit: () => boolean;
+} | null>(null);
+
+function openAIAdmissionPolicyValidationMessage(
+  issue: OpenAIAdmissionPolicyValidationIssue,
+): string {
+  switch (issue.kind) {
+    case "integer_range":
+      return t("admin.settings.openaiAdmissionPolicy.validationIntegerRange", {
+        field: issue.field,
+        min: issue.min,
+        max: issue.max,
+      });
+    case "number_range":
+      return t("admin.settings.openaiAdmissionPolicy.validationNumberRange", {
+        field: issue.field,
+        min: issue.min,
+        max: issue.max,
+      });
+    case "not_greater_than":
+      return t("admin.settings.openaiAdmissionPolicy.validationNotGreaterThan", {
+        field: issue.field,
+        limit: issue.limit_field,
+      });
+    case "less_than":
+      return t("admin.settings.openaiAdmissionPolicy.validationLessThan", {
+        field: issue.field,
+        limit: issue.limit_field,
+      });
+    case "not_less_than":
+      return t("admin.settings.openaiAdmissionPolicy.validationNotLessThan", {
+        field: issue.field,
+        limit: issue.limit_field,
+      });
+    case "group_allowlist":
+      return t("admin.settings.openaiAdmissionPolicy.groupAllowlistInvalid");
+    case "unsupported_value":
+      return t("admin.settings.openaiAdmissionPolicy.validationUnsupportedValue", {
+        field: issue.field,
+      });
+  }
+  return t("admin.settings.openaiAdmissionPolicy.validationUnsupportedValue", {
+    field: "policy",
+  });
+}
 
 const tablePageSizeMin = 5;
 const tablePageSizeMax = 1000;
@@ -8860,6 +8928,7 @@ type SettingsForm = Omit<
   | "wechat_connect_open_enabled"
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
+  | "openai_admission_policy_settings"
 > & {
   smtp_password: string;
   turnstile_secret_key: string;
@@ -8896,6 +8965,7 @@ type SettingsForm = Omit<
   openai_advanced_scheduler_weight_upstream_cost: string;
   openai_advanced_scheduler_weight_previous_response: string;
   openai_advanced_scheduler_weight_session_sticky: string;
+  openai_admission_policy_settings: OpenAIAdmissionPolicySettingsValue;
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
 };
@@ -9131,6 +9201,7 @@ const form = reactive<SettingsForm>({
   openai_advanced_scheduler_weight_upstream_cost: "",
   openai_advanced_scheduler_weight_previous_response: "",
   openai_advanced_scheduler_weight_session_sticky: "",
+  openai_admission_policy_settings: defaultOpenAIAdmissionPolicySettings(),
   // Gateway forwarding behavior
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
@@ -10137,6 +10208,7 @@ const codexSyncedVersionLabel = computed(() => {
 async function loadSettings() {
   loading.value = true;
   loadFailed.value = false;
+  openaiAdmissionPolicyLoaded.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
     settings.payment_load_balance_strategy =
@@ -10184,6 +10256,13 @@ async function loadSettings() {
         : defaultLoginAgreementDocuments();
     Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(settings));
     form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
+    if (settings.openai_admission_policy_settings) {
+      form.openai_admission_policy_settings =
+        normalizeOpenAIAdmissionPolicySettings(
+          settings.openai_admission_policy_settings,
+        );
+      openaiAdmissionPolicyLoaded.value = true;
+    }
     form.backend_mode_enabled = settings.backend_mode_enabled;
     form.default_subscriptions = [];
     registrationEmailSuffixWhitelistTags.value =
@@ -10301,6 +10380,23 @@ async function loadSettings() {
 async function saveSettings() {
   saving.value = true;
   try {
+    if (openaiAdmissionPolicyLoaded.value) {
+      if (!openaiAdmissionPolicyEditor.value?.validateAndCommit()) {
+        appStore.showError(
+          t("admin.settings.openaiAdmissionPolicy.groupAllowlistInvalid"),
+        );
+        return;
+      }
+      const validationIssue = getOpenAIAdmissionPolicyValidationIssue(
+        form.openai_admission_policy_settings,
+      );
+      if (validationIssue) {
+        appStore.showError(
+          openAIAdmissionPolicyValidationMessage(validationIssue),
+        );
+        return;
+      }
+    }
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -10755,14 +10851,38 @@ async function saveSettings() {
       };
     }
 
+    // Bulk GET 省略该字段时，PUT 也必须省略，避免旧节点或瞬时读取失败把
+    // 已有策略覆盖成前端默认值。
+    if (openaiAdmissionPolicyLoaded.value) {
+      payload.openai_admission_policy_settings =
+        normalizeOpenAIAdmissionPolicySettings(
+          form.openai_admission_policy_settings,
+        );
+    }
+
     payload.default_platform_quotas = sanitizePlatformQuotasMap(form.default_platform_quotas);
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
 
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    if (
+      payload.openai_admission_policy_settings &&
+      (!updated.openai_admission_policy_settings ||
+        !equalOpenAIAdmissionPolicySettings(
+          payload.openai_admission_policy_settings,
+          updated.openai_admission_policy_settings,
+        ))
+    ) {
+      throw new Error(
+        t("admin.settings.openaiAdmissionPolicy.saveNotConfirmed"),
+      );
+    }
     for (const [key, value] of Object.entries(updated)) {
-      if (key === "openai_fast_policy_settings") continue;
+      if (
+        key === "openai_fast_policy_settings" ||
+        key === "openai_admission_policy_settings"
+      ) continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -10829,6 +10949,13 @@ async function saveSettings() {
             : [],
         }));
       openaiFastPolicyLoaded.value = true;
+    }
+    if (updated.openai_admission_policy_settings) {
+      form.openai_admission_policy_settings =
+        normalizeOpenAIAdmissionPolicySettings(
+          updated.openai_admission_policy_settings,
+        );
+      openaiAdmissionPolicyLoaded.value = true;
     }
     // Save web search emulation config separately (errors handled internally)
     const wsOk = await saveWebSearchConfig();

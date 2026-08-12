@@ -78,6 +78,8 @@ const (
 
 var ErrOpenAIWSIngressLeaseLost = errors.New("openai websocket ingress lease lost")
 
+var ErrAdmissionWaitCounterUnavailable = errors.New("admission wait counter unavailable")
+
 // OpenAIWSIngressLease keeps a Redis-backed ingress lease alive and cancels
 // its context if Redis cannot confirm ownership for a full lease lifetime.
 // Call Release on every handler exit to reclaim capacity immediately.
@@ -308,8 +310,10 @@ func (s *ConcurrencyService) SetAccountLoadBatchCacheTTL(ttl time.Duration) {
 
 // AcquireResult represents the result of acquiring a concurrency slot
 type AcquireResult struct {
-	Acquired    bool
-	ReleaseFunc func() // Must be called when done (typically via defer)
+	Acquired      bool
+	ReleaseFunc   func() // Must be called when done (typically via defer)
+	UpstreamLease *ManagedUpstreamAccountSlotLease
+	UserLease     *ManagedUserSlotLease
 }
 
 type AccountWithConcurrency struct {
@@ -387,9 +391,10 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 		}, nil
 	}
 
-	// Generate unique request ID for this slot
+	// Keep the generic path behavior-compatible with the legacy slot
+	// contract. OpenAI's detached acquire/reconciliation/renewal behavior is
+	// deliberately isolated in AcquireUserSlotWithLeaseSettings below.
 	requestID := generateRequestID()
-
 	acquired, err := s.cache.AcquireUserSlot(ctx, userID, maxConcurrency, requestID)
 	if err != nil {
 		return nil, err
@@ -405,6 +410,91 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 					logger.LegacyPrintf("service.concurrency", "Warning: failed to release user slot for %d (req=%s): %v", userID, requestID, err)
 				}
 			},
+		}, nil
+	}
+
+	return &AcquireResult{
+		Acquired:    false,
+		ReleaseFunc: nil,
+	}, nil
+}
+
+// AcquireUserSlotWithLeaseSettings applies OpenAI's renewable-lease failure
+// window without changing the generic user-slot behavior used by other gateways.
+func (s *ConcurrencyService) AcquireUserSlotWithLeaseSettings(
+	ctx context.Context,
+	userID int64,
+	maxConcurrency int,
+	settings OpenAIAdmissionLeaseSettings,
+) (*AcquireResult, error) {
+	return s.acquireManagedUserSlot(ctx, userID, maxConcurrency, settings)
+}
+
+func (s *ConcurrencyService) acquireManagedUserSlot(
+	ctx context.Context,
+	userID int64,
+	maxConcurrency int,
+	settings OpenAIAdmissionLeaseSettings,
+) (*AcquireResult, error) {
+	// If maxConcurrency is 0 or negative, no limit
+	if maxConcurrency <= 0 {
+		return &AcquireResult{
+			Acquired:    true,
+			ReleaseFunc: func() {}, // no-op
+		}, nil
+	}
+
+	// Generate unique request ID for this slot
+	requestID := generateRequestID()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	_, operationTO, _ := normalizeUpstreamAccountLeaseDurations(settings)
+	acquireCtx, cancelAcquire := context.WithTimeout(context.Background(), operationTO)
+	acquired, err := s.cache.AcquireUserSlot(acquireCtx, userID, maxConcurrency, requestID)
+	cancelAcquire()
+	if err != nil {
+		if cleanupErr := releaseUserSlotBounded(s.cache, userID, requestID, operationTO); cleanupErr != nil {
+			logger.L().Warn("user_slot_lease_acquire_reconcile_failed",
+				zap.Int64("user_id", userID),
+				zap.Error(cleanupErr),
+			)
+		}
+		return nil, err
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if acquired {
+				if cleanupErr := releaseUserSlotBounded(s.cache, userID, requestID, operationTO); cleanupErr != nil {
+					logger.L().Warn("user_slot_lease_canceled_reconcile_failed",
+						zap.Int64("user_id", userID),
+						zap.Error(cleanupErr),
+					)
+				}
+			}
+			return nil, ctxErr
+		}
+	}
+
+	if acquired {
+		renewer, ok := s.cache.(UserSlotLeaseCache)
+		if !ok {
+			if cleanupErr := releaseUserSlotBounded(s.cache, userID, requestID, operationTO); cleanupErr != nil {
+				logger.L().Warn("user_slot_lease_unsupported_reconcile_failed",
+					zap.Int64("user_id", userID),
+					zap.Error(cleanupErr),
+				)
+			}
+			return nil, errors.New("user slot lease cache is unsupported")
+		}
+		renewEvery, operationTO, failClosed := normalizeUpstreamAccountLeaseDurations(settings)
+		lease := newManagedUserSlotLeaseConfigured(s.cache, renewer, userID, requestID, renewEvery, operationTO, failClosed)
+		return &AcquireResult{
+			Acquired:    true,
+			ReleaseFunc: lease.Release,
+			UserLease:   lease,
 		}, nil
 	}
 
@@ -507,6 +597,21 @@ func (s *ConcurrencyService) IncrementWaitCount(ctx context.Context, userID int6
 	return result, nil
 }
 
+// IncrementWaitCountStrict is used by active admission, where proceeding after
+// queue-accounting failure would remove the only bound on waiting requests.
+func (s *ConcurrencyService) IncrementWaitCountStrict(ctx context.Context, userID int64, maxWait int) (bool, error) {
+	if s == nil || s.cache == nil {
+		return false, ErrAdmissionWaitCounterUnavailable
+	}
+
+	result, err := s.cache.IncrementWaitCount(ctx, userID, maxWait)
+	if err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: strict increment wait count failed for user %d: %v", userID, err)
+		return false, errors.Join(ErrAdmissionWaitCounterUnavailable, err)
+	}
+	return result, nil
+}
+
 // DecrementWaitCount decrements the wait queue counter for a user.
 // Should be called when a request completes or exits the wait queue.
 func (s *ConcurrencyService) DecrementWaitCount(ctx context.Context, userID int64) {
@@ -533,6 +638,22 @@ func (s *ConcurrencyService) IncrementAccountWaitCount(ctx context.Context, acco
 	if err != nil {
 		logger.LegacyPrintf("service.concurrency", "Warning: increment wait count failed for account %d: %v", accountID, err)
 		return true, nil
+	}
+	return result, nil
+}
+
+// IncrementAccountWaitCountStrict preserves MaxWaiting as a hard resource
+// bound for active admission. Legacy and observe-only paths retain the
+// fail-open IncrementAccountWaitCount behavior above.
+func (s *ConcurrencyService) IncrementAccountWaitCountStrict(ctx context.Context, accountID int64, maxWait int) (bool, error) {
+	if s == nil || s.cache == nil {
+		return false, ErrAdmissionWaitCounterUnavailable
+	}
+
+	result, err := s.cache.IncrementAccountWaitCount(ctx, accountID, maxWait)
+	if err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: strict increment wait count failed for account %d: %v", accountID, err)
+		return false, errors.Join(ErrAdmissionWaitCounterUnavailable, err)
 	}
 	return result, nil
 }

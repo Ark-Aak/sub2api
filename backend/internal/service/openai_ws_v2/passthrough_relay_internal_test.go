@@ -35,6 +35,20 @@ func TestRunEntry_DelegatesRelay(t *testing.T) {
 	require.Equal(t, "resp_entry", result.RequestID)
 }
 
+func TestResolveRelayUpstreamDrainTimeoutPreservesLegacyDefault(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 1200*time.Millisecond, resolveRelayUpstreamDrainTimeout(RelayOptions{}))
+	require.Equal(t, 25*time.Millisecond, resolveRelayUpstreamDrainTimeout(RelayOptions{UpstreamDrainTimeout: 25 * time.Millisecond}))
+	require.Equal(t, 1200*time.Millisecond, resolveRelayUpstreamDrainTimeout(RelayOptions{
+		UpstreamDrainTimeout:        25 * time.Millisecond,
+		ResolveUpstreamDrainTimeout: func() time.Duration { return 0 },
+	}))
+	require.Equal(t, 30*time.Second, resolveRelayUpstreamDrainTimeout(RelayOptions{
+		ResolveUpstreamDrainTimeout: func() time.Duration { return 30 * time.Second },
+	}))
+}
+
 func TestRunClientToUpstream_ErrorPaths(t *testing.T) {
 	t.Parallel()
 
@@ -127,6 +141,8 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 			nil,
 			nil,
 			nil,
+			nil,
+			nil,
 			drop,
 			nil,
 			nil,
@@ -145,20 +161,42 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 		exitCh := make(chan relayExitSignal, 1)
 		drop := &atomic.Bool{}
 		drop.Store(false)
+		writeErr := errors.New("write failed")
+		writeCalled := false
+		afterWriteCalled := false
+		callbackSawWrite := false
+		callbackSawAfterWrite := false
+		callbackCount := 0
+		var completedTurn RelayTurnResult
+		startAt := time.Now()
+		state := &relayState{requestModel: "gpt-5"}
+		recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5"}`), startAt)
 		runUpstreamToClient(
 			context.Background(),
 			newPassthroughTestFrameConn([]passthroughTestFrame{
-				{msgType: coderws.MessageText, payload: []byte(`{"type":"response.output_text.delta","delta":"x"}`)},
+				{msgType: coderws.MessageText, payload: []byte(`{"type":"response.completed","response":{"id":"resp_write_failed","usage":{"input_tokens":1,"output_tokens":1}}}`)},
 			}, true),
-			func(_ coderws.MessageType, _ []byte) error { return errors.New("write failed") },
-			time.Now(),
+			func(_ coderws.MessageType, _ []byte) error {
+				writeCalled = true
+				return writeErr
+			},
+			startAt,
 			time.Now,
-			&relayState{},
+			state,
+			nil,
+			nil,
+			func(turn RelayTurnResult) {
+				callbackCount++
+				completedTurn = turn
+				callbackSawWrite = writeCalled
+				callbackSawAfterWrite = afterWriteCalled
+			},
 			nil,
 			nil,
 			nil,
-			nil,
-			nil,
+			func(_ coderws.MessageType, _ []byte, _ error) {
+				afterWriteCalled = true
+			},
 			nil,
 			drop,
 			nil,
@@ -169,6 +207,15 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 		)
 		sig := <-exitCh
 		require.Equal(t, "write_client", sig.stage)
+		require.Equal(t, 1, callbackCount, "a failed terminal write still completes exactly the observed turn")
+		require.True(t, callbackSawWrite, "terminal completion must run after the downstream write attempt")
+		require.True(t, callbackSawAfterWrite, "semantic delivery must resolve before terminal completion")
+		require.True(t, afterWriteCalled)
+		require.Equal(t, "resp_write_failed", completedTurn.RequestID)
+		require.True(t, completedTurn.TerminalWriteAttempted)
+		require.False(t, completedTurn.TerminalDelivered)
+		require.ErrorIs(t, completedTurn.TerminalWriteError, writeErr)
+		require.False(t, completedTurn.DownstreamDropped)
 	})
 
 	t.Run("drop downstream and stop on terminal", func(t *testing.T) {
@@ -178,6 +225,13 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 		drop := &atomic.Bool{}
 		drop.Store(true)
 		dropped := &atomic.Int64{}
+		beforeWriteCount := 0
+		beforeActualWriteCount := 0
+		callbackCount := 0
+		var completedTurn RelayTurnResult
+		startAt := time.Now()
+		state := &relayState{requestModel: "gpt-5"}
+		recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5"}`), startAt)
 		runUpstreamToClient(
 			context.Background(),
 			newPassthroughTestFrameConn([]passthroughTestFrame{
@@ -187,12 +241,23 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 				},
 			}, true),
 			func(_ coderws.MessageType, _ []byte) error { return nil },
-			time.Now(),
+			startAt,
 			time.Now,
-			&relayState{},
+			state,
 			nil,
 			nil,
-			nil,
+			func(turn RelayTurnResult) {
+				callbackCount++
+				completedTurn = turn
+			},
+			func(_ coderws.MessageType, _ []byte, _ bool) error {
+				beforeWriteCount++
+				return nil
+			},
+			func(_ coderws.MessageType, _ []byte) error {
+				beforeActualWriteCount++
+				return nil
+			},
 			nil,
 			nil,
 			nil,
@@ -207,6 +272,126 @@ func TestRunUpstreamToClient_ErrorAndDropPaths(t *testing.T) {
 		require.Equal(t, "drain_terminal", sig.stage)
 		require.True(t, sig.graceful)
 		require.Equal(t, int64(1), dropped.Load())
+		require.Equal(t, 1, beforeWriteCount, "dropped frames still run observation-side effects")
+		require.Zero(t, beforeActualWriteCount, "a dropped frame must not arm an actual-write permit")
+		require.Equal(t, 1, callbackCount)
+		require.Equal(t, "resp_drop", completedTurn.RequestID)
+		require.False(t, completedTurn.TerminalWriteAttempted)
+		require.False(t, completedTurn.TerminalDelivered)
+		require.NoError(t, completedTurn.TerminalWriteError)
+		require.True(t, completedTurn.DownstreamDropped)
+	})
+
+	t.Run("actual write gate rejection skips write callbacks", func(t *testing.T) {
+		t.Parallel()
+
+		exitCh := make(chan relayExitSignal, 1)
+		drop := &atomic.Bool{}
+		gateErr := errors.New("semantic delivery rejected")
+		writeCalled := false
+		beforeClientWriteCalled := false
+		afterClientWriteCalled := false
+		startAt := time.Now()
+		state := &relayState{requestModel: "gpt-5"}
+		recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5"}`), startAt)
+		runUpstreamToClient(
+			context.Background(),
+			newPassthroughTestFrameConn([]passthroughTestFrame{
+				{
+					msgType: coderws.MessageText,
+					payload: []byte(`{"type":"response.completed","response":{"id":"resp_gate","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				},
+			}, true),
+			func(_ coderws.MessageType, _ []byte) error {
+				writeCalled = true
+				return nil
+			},
+			startAt,
+			time.Now,
+			state,
+			nil,
+			nil,
+			nil,
+			nil,
+			func(_ coderws.MessageType, _ []byte) error { return gateErr },
+			func(_ coderws.MessageType, _ []byte) { beforeClientWriteCalled = true },
+			func(_ coderws.MessageType, _ []byte, _ error) { afterClientWriteCalled = true },
+			nil,
+			drop,
+			nil,
+			nil,
+			func() {},
+			nil,
+			exitCh,
+		)
+
+		sig := <-exitCh
+		require.Equal(t, "upstream_message", sig.stage)
+		require.ErrorIs(t, sig.err, gateErr)
+		require.False(t, writeCalled)
+		require.False(t, beforeClientWriteCalled)
+		require.False(t, afterClientWriteCalled)
+		require.Zero(t, state.terminalDelivery.Load())
+	})
+
+	t.Run("duplicate terminal skips actual write gate", func(t *testing.T) {
+		t.Parallel()
+
+		exitCh := make(chan relayExitSignal, 1)
+		drop := &atomic.Bool{}
+		writeCount := 0
+		beforeWriteCount := 0
+		beforeActualWriteCount := 0
+		afterClientWriteCount := 0
+		turnCount := 0
+		startAt := time.Now()
+		state := &relayState{requestModel: "gpt-5"}
+		recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5"}`), startAt)
+		terminal := []byte(`{"type":"response.completed","response":{"id":"resp_duplicate","usage":{"input_tokens":1,"output_tokens":1}}}`)
+		runUpstreamToClient(
+			context.Background(),
+			newPassthroughTestFrameConn([]passthroughTestFrame{
+				{msgType: coderws.MessageText, payload: terminal},
+				{msgType: coderws.MessageText, payload: terminal},
+			}, true),
+			func(_ coderws.MessageType, _ []byte) error {
+				writeCount++
+				return nil
+			},
+			startAt,
+			time.Now,
+			state,
+			nil,
+			nil,
+			func(RelayTurnResult) { turnCount++ },
+			func(_ coderws.MessageType, _ []byte, _ bool) error {
+				beforeWriteCount++
+				return nil
+			},
+			func(_ coderws.MessageType, _ []byte) error {
+				beforeActualWriteCount++
+				return nil
+			},
+			nil,
+			func(_ coderws.MessageType, _ []byte, _ error) { afterClientWriteCount++ },
+			nil,
+			drop,
+			nil,
+			nil,
+			func() {},
+			nil,
+			exitCh,
+		)
+
+		sig := <-exitCh
+		require.Equal(t, "read_upstream", sig.stage)
+		require.True(t, sig.graceful)
+		require.Equal(t, 2, beforeWriteCount, "duplicate frames retain observation-side effects")
+		require.Equal(t, 1, beforeActualWriteCount, "duplicate terminal must not arm a second permit")
+		require.Equal(t, 1, writeCount)
+		require.Equal(t, 1, afterClientWriteCount)
+		require.Equal(t, 1, turnCount)
+		require.Zero(t, state.terminalDelivery.Load())
 	})
 }
 
@@ -246,7 +431,7 @@ func TestHelperFunctionsCoverage(t *testing.T) {
 
 	require.True(t, isTokenEvent("response.output_text.delta"))
 	require.True(t, isTokenEvent("response.output_audio.delta"))
-	require.True(t, isTokenEvent("response.completed"))
+	require.False(t, isTokenEvent("response.completed"))
 	require.False(t, isTokenEvent(""))
 	require.False(t, isTokenEvent("response.created"))
 
@@ -266,6 +451,22 @@ func TestHelperFunctionsCoverage(t *testing.T) {
 	require.Equal(t, "ok2", sig.stage)
 	_, ok = waitRelayExit(ch, 10*time.Millisecond)
 	require.False(t, ok)
+
+	drainCh := make(chan relayExitSignal, 2)
+	drainCh <- relayExitSignal{
+		stage:                   "write_client",
+		downstreamLost:          true,
+		upstreamReaderContinues: true,
+	}
+	drainCh <- relayExitSignal{stage: "drain_terminal", graceful: true}
+	sig, ok = waitRelayDrainExit(drainCh, 10*time.Millisecond)
+	require.True(t, ok)
+	require.Equal(t, "drain_terminal", sig.stage)
+
+	drainCh <- relayExitSignal{stage: "write_client", downstreamLost: true}
+	sig, ok = waitRelayDrainExit(drainCh, 10*time.Millisecond)
+	require.True(t, ok)
+	require.Equal(t, "write_client", sig.stage)
 
 	n, ok := parseUsageIntField(gjson.Get(`{"n":3}`, "n"), true)
 	require.True(t, ok)
@@ -295,6 +496,7 @@ func TestParseUsageAndEnrichCoverage(t *testing.T) {
 	require.Equal(t, 0, state.usage.InputTokens, "部分字段解析失败时不应累加 usage")
 	require.Equal(t, 0, state.usage.OutputTokens)
 	require.Equal(t, 0, state.usage.CacheReadInputTokens)
+	require.False(t, state.usage.CacheReadInputTokensPresent)
 
 	parseUsageAndAccumulate(
 		state,
@@ -310,6 +512,7 @@ func TestParseUsageAndEnrichCoverage(t *testing.T) {
 	require.Equal(t, 2, state.usage.InputTokens)
 	require.Equal(t, 1, state.usage.OutputTokens)
 	require.Equal(t, 1, state.usage.CacheReadInputTokens)
+	require.True(t, state.usage.CacheReadInputTokensPresent)
 	require.Equal(t, 4, state.usage.CacheCreationInputTokens)
 	require.Equal(t, 3, state.usage.ImageOutputTokens)
 
@@ -319,6 +522,11 @@ func TestParseUsageAndEnrichCoverage(t *testing.T) {
 	require.Equal(t, state.usage.CacheCreationInputTokens, result.Usage.CacheCreationInputTokens)
 	require.Equal(t, state.usage.ImageOutputTokens, result.Usage.ImageOutputTokens)
 	require.Equal(t, 5*time.Millisecond, result.Duration)
+
+	zeroCache := &relayState{}
+	parseUsageAndAccumulate(zeroCache, []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}}}}`), "response.completed", nil)
+	require.Zero(t, zeroCache.usage.CacheReadInputTokens)
+	require.True(t, zeroCache.usage.CacheReadInputTokensPresent)
 	parseUsageAndAccumulate(state, []byte(`{"type":"response.in_progress","response":{"usage":{"input_tokens":9}}}`), "response.in_progress", nil)
 	require.Equal(t, 2, state.usage.InputTokens)
 	enrichResult(nil, state, 0)
@@ -360,17 +568,21 @@ func TestEmitTurnCompleteCoverage(t *testing.T) {
 		eventType:  "response.output_text.delta",
 		responseID: "resp_ignored",
 		usage:      Usage{InputTokens: 1},
-	})
+	}, relayTerminalDelivery{})
 	require.Equal(t, 0, called)
 
-	// 缺少 response_id 时不应触发。
+	// terminal 即使缺少 response_id 也必须完成当前活动 turn。
+	var idless RelayTurnResult
 	emitTurnComplete(func(turn RelayTurnResult) {
 		called++
+		idless = turn
 	}, &relayState{requestModel: "gpt-5"}, observedUpstreamEvent{
 		terminal:  true,
 		eventType: "response.completed",
-	})
-	require.Equal(t, 0, called)
+	}, relayTerminalDelivery{})
+	require.Equal(t, 1, called)
+	require.Empty(t, idless.RequestID)
+	require.Equal(t, "gpt-5", idless.RequestModel)
 
 	// terminal 且 response_id 存在，应该触发；state=nil 时 model 为空串。
 	var got RelayTurnResult
@@ -382,13 +594,18 @@ func TestEmitTurnCompleteCoverage(t *testing.T) {
 		eventType:  "response.completed",
 		responseID: "resp_emit",
 		usage:      Usage{InputTokens: 2, OutputTokens: 3},
+	}, relayTerminalDelivery{
+		writeAttempted: true,
+		delivered:      true,
 	})
-	require.Equal(t, 1, called)
+	require.Equal(t, 2, called)
 	require.Equal(t, "resp_emit", got.RequestID)
 	require.Equal(t, "response.completed", got.TerminalEventType)
 	require.Equal(t, 2, got.Usage.InputTokens)
 	require.Equal(t, 3, got.Usage.OutputTokens)
 	require.Equal(t, "", got.RequestModel)
+	require.True(t, got.TerminalWriteAttempted)
+	require.True(t, got.TerminalDelivered)
 }
 
 func TestIsDisconnectErrorCoverage_CloseStatusesAndMessageBranches(t *testing.T) {
@@ -408,7 +625,7 @@ func TestIsTokenEventCoverageBranches(t *testing.T) {
 	require.False(t, isTokenEvent("response.output_item.added"))
 	require.True(t, isTokenEvent("response.output_audio.delta"))
 	require.True(t, isTokenEvent("response.output"))
-	require.True(t, isTokenEvent("response.done"))
+	require.False(t, isTokenEvent("response.done"))
 }
 
 func TestShouldParseUsageTerminalEvents(t *testing.T) {
@@ -467,12 +684,14 @@ func TestObserveUpstreamMessage_ResponseModelIsTurnLocalAndTerminalWins(t *testi
 		now = now.Add(5 * time.Millisecond)
 		return now
 	}
+	recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`), startAt)
 
 	created := observeUpstreamMessage(
 		state,
 		[]byte(`{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.5"}}`),
 		startAt,
 		nowFn,
+		nil,
 		nil,
 	)
 	require.False(t, created.terminal)
@@ -483,21 +702,24 @@ func TestObserveUpstreamMessage_ResponseModelIsTurnLocalAndTerminalWins(t *testi
 		startAt,
 		nowFn,
 		nil,
+		nil,
 	)
 	require.True(t, completed.terminal)
 	require.Equal(t, "gpt-5.4", completed.responseModel)
 	require.True(t, completed.responseConflict)
 
 	var firstTurn RelayTurnResult
-	emitTurnComplete(func(turn RelayTurnResult) { firstTurn = turn }, state, completed)
+	emitTurnComplete(func(turn RelayTurnResult) { firstTurn = turn }, state, completed, relayTerminalDelivery{})
 	require.Equal(t, "gpt-5.4", firstTurn.ResponseModel)
 	require.True(t, firstTurn.ResponseModelConflict)
 
+	recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`), now)
 	observeUpstreamMessage(
 		state,
 		[]byte(`{"type":"response.created","response":{"id":"resp_2","model":"gpt-5.3"}}`),
 		startAt,
 		nowFn,
+		nil,
 		nil,
 	)
 	second := observeUpstreamMessage(
@@ -505,6 +727,7 @@ func TestObserveUpstreamMessage_ResponseModelIsTurnLocalAndTerminalWins(t *testi
 		[]byte(`{"type":"response.completed","response":{"id":"resp_2","model":"GPT-5.3","usage":{"input_tokens":3,"output_tokens":4}}}`),
 		startAt,
 		nowFn,
+		nil,
 		nil,
 	)
 	require.Equal(t, "GPT-5.3", second.responseModel)
@@ -521,6 +744,7 @@ func TestObserveUpstreamMessage_ResponseIDFallbackPolicy(t *testing.T) {
 		now = now.Add(5 * time.Millisecond)
 		return now
 	}
+	recordSuccessfulResponseCreate(state, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5"}`), startAt)
 
 	// 非 terminal：仅有顶层 id，不应把 event id 当成 response_id。
 	observed := observeUpstreamMessage(
@@ -528,6 +752,7 @@ func TestObserveUpstreamMessage_ResponseIDFallbackPolicy(t *testing.T) {
 		[]byte(`{"type":"response.output_text.delta","id":"evt_123","delta":"hi"}`),
 		startAt,
 		nowFn,
+		nil,
 		nil,
 	)
 	require.False(t, observed.terminal)
@@ -539,6 +764,7 @@ func TestObserveUpstreamMessage_ResponseIDFallbackPolicy(t *testing.T) {
 		[]byte(`{"type":"response.completed","id":"resp_fallback","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`),
 		startAt,
 		nowFn,
+		nil,
 		nil,
 	)
 	require.True(t, observed.terminal)

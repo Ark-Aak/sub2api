@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -414,8 +415,13 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 
 	s.updateGrokUsageFromResponse(ctx, account, resp.Header, resp.StatusCode)
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeGrokMediaErrorResponse(ctx, c, http.StatusBadGateway, "upstream_error", "Upstream response too large"); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, err
 	}
 	if endpoint == GrokMediaEndpointImagesGenerations || endpoint == GrokMediaEndpointImagesEdits {
@@ -435,7 +441,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			grokMediaContentProxyURL(c, requestID),
 		)
 	}
-	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
+	if writeErr := writeGrokMediaResponse(ctx, c, resp, respBody, s.responseHeaderFilter); writeErr != nil {
+		return nil, writeErr
+	}
 	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
 	return &OpenAIForwardResult{
 		RequestID:            requestIDHeader,
@@ -505,10 +513,15 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		}
 		return s.handleGrokMediaErrorResponse(ctx, statusResp, c, account, statusRequestID, "")
 	}
-	statusBody, err := ReadUpstreamResponseBody(statusResp.Body, s.cfg, c, openAITooLargeError)
+	statusBody, err := ReadUpstreamResponseBody(statusResp.Body, s.cfg, c, nil)
 	_ = statusResp.Body.Close()
 	if err != nil {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if writeErr := writeGrokMediaErrorResponse(ctx, c, http.StatusBadGateway, "upstream_error", "Upstream response too large"); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 		return nil, err
 	}
 
@@ -565,7 +578,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	}
 
 	s.updateGrokUsageFromResponse(ctx, account, contentResp.Header, contentResp.StatusCode)
-	if err := writeGrokMediaContentResponse(c, contentResp); err != nil {
+	if err := writeGrokMediaContentResponse(ctx, c, contentResp); err != nil {
 		return nil, err
 	}
 	return &OpenAIForwardResult{
@@ -862,8 +875,10 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 			Message:            clientMsg,
 			Detail:             upstreamDetail,
 		})
+		if writeErr := writeGrokMediaErrorResponse(ctx, c, http.StatusForbidden, "invalid_request_error", clientMsg); writeErr != nil {
+			return nil, writeErr
+		}
 		MarkResponseCommitted(c)
-		writeGrokMediaErrorResponse(c, http.StatusForbidden, "invalid_request_error", clientMsg)
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
@@ -876,8 +891,10 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 		"upstream_error",
 		"Upstream request failed",
 	); matched {
+		if writeErr := writeGrokMediaErrorResponse(ctx, c, status, errType, errMsg); writeErr != nil {
+			return nil, writeErr
+		}
 		MarkResponseCommitted(c)
-		writeGrokMediaErrorResponse(c, status, errType, errMsg)
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -892,8 +909,10 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
 		})
+		if writeErr := writeGrokMediaErrorResponse(ctx, c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error"); writeErr != nil {
+			return nil, writeErr
+		}
 		MarkResponseCommitted(c)
-		writeGrokMediaErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		return nil, fmt.Errorf("upstream error: %d (not in custom error codes) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -920,8 +939,10 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 		}
 	}
 
+	if writeErr := writeGrokMediaErrorResponse(ctx, c, resp.StatusCode, grokMediaErrorType(resp.StatusCode), upstreamMsg); writeErr != nil {
+		return nil, writeErr
+	}
 	MarkResponseCommitted(c)
-	writeGrokMediaErrorResponse(c, resp.StatusCode, grokMediaErrorType(resp.StatusCode), upstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }
 
@@ -938,56 +959,61 @@ func grokMediaErrorType(statusCode int) string {
 	}
 }
 
-func writeGrokMediaErrorResponse(c *gin.Context, statusCode int, errType, message string) {
+func writeGrokMediaErrorResponse(ctx context.Context, c *gin.Context, statusCode int, errType, message string) error {
 	if c == nil || c.Writer == nil || c.Writer.Written() {
-		return
+		return nil
 	}
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    strings.TrimSpace(errType),
-			"message": strings.TrimSpace(message),
-		},
+	return writeOpenAIFinalResponse(ctx, c, func() error {
+		return renderOpenAIFinalJSON(c, statusCode, gin.H{
+			"error": gin.H{
+				"type":    strings.TrimSpace(errType),
+				"message": strings.TrimSpace(message),
+			},
+		})
 	})
 }
 
-func writeGrokMediaResponse(c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) {
+func writeGrokMediaResponse(ctx context.Context, c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) error {
 	if c == nil || resp == nil {
-		return
+		return nil
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, filter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	c.Data(resp.StatusCode, contentType, body)
+	return writeOpenAIFinalResponse(ctx, c, func() error {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, filter)
+		return renderOpenAIFinalData(c, resp.StatusCode, contentType, body)
+	})
 }
 
-func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
+func writeGrokMediaContentResponse(ctx context.Context, c *gin.Context, resp *http.Response) error {
 	if c == nil || resp == nil || resp.Body == nil {
 		return fmt.Errorf("grok media content response is incomplete")
 	}
-
-	for _, name := range []string{
-		"Content-Type",
-		"Content-Length",
-		"Content-Range",
-		"Accept-Ranges",
-		"Content-Disposition",
-	} {
-		if value := strings.TrimSpace(resp.Header.Get(name)); value != "" {
-			c.Header(name, value)
+	return writeOpenAIFinalGinOutput(ctx, c, func() error {
+		for _, name := range []string{
+			"Content-Type",
+			"Content-Length",
+			"Content-Range",
+			"Accept-Ranges",
+			"Content-Disposition",
+		} {
+			if value := strings.TrimSpace(resp.Header.Get(name)); value != "" {
+				c.Header(name, value)
+			}
 		}
-	}
-	if strings.TrimSpace(c.Writer.Header().Get("Content-Length")) == "" && resp.ContentLength >= 0 {
-		c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-	}
-	if strings.TrimSpace(c.Writer.Header().Get("Content-Type")) == "" {
-		c.Header("Content-Type", "application/octet-stream")
-	}
-	c.Status(resp.StatusCode)
-	MarkResponseCommitted(c)
-	_, err := io.Copy(c.Writer, resp.Body)
-	return err
+		if strings.TrimSpace(c.Writer.Header().Get("Content-Length")) == "" && resp.ContentLength >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		}
+		if strings.TrimSpace(c.Writer.Header().Get("Content-Type")) == "" {
+			c.Header("Content-Type", "application/octet-stream")
+		}
+		c.Status(resp.StatusCode)
+		MarkResponseCommitted(c)
+		_, err := io.Copy(c.Writer, resp.Body)
+		return err
+	})
 }
 
 func rewriteGrokMediaVideoContentURLs(body []byte, requestID, proxyURL string) []byte {
